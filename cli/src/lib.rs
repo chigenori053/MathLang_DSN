@@ -44,6 +44,11 @@ pub enum Command {
     },
     Verify {
         input: String,
+        /// Knowledge catalogue (KnowledgeUnit JSON array or single unit) used for the recorded
+        /// retrieval plans. Defaults to the bundled legacy catalogue. Proof generation still uses
+        /// the closed Lean recipe; retrieved Knowledge never changes a formal status.
+        #[arg(long)]
+        knowledge: Option<PathBuf>,
     },
     Proof {
         #[command(subcommand)]
@@ -72,7 +77,28 @@ pub enum Command {
     Numerical {
         input: PathBuf,
     },
+    /// Two-stage path: DSN computability first (IR decode, validate, DSN plan, Lean
+    /// translation), then Lean only for DSN-computable cases. INPUT is a request/obligation
+    /// JSON file, a directory of them, or `usm` (built-in fixtures).
+    Pipeline {
+        input: String,
+        #[arg(long)]
+        knowledge: Option<PathBuf>,
+        #[arg(long, value_enum, default_value = "auto")]
+        lean_isolation: LeanIsolation,
+    },
     Doctor,
+}
+#[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
+pub enum LeanIsolation {
+    /// sandbox-exec when available (sealed Evidence), else Linux namespaces (unsealed).
+    Auto,
+    /// Require macOS sandbox-exec; sealed VerificationEvidence only.
+    Sealed,
+    /// Linux user/network/mount namespaces; unsealed build check, never Evidence.
+    LinuxUnsealed,
+    /// Stage 1 only.
+    Skip,
 }
 #[derive(Subcommand, Debug)]
 pub enum ModelAction {
@@ -82,8 +108,16 @@ pub enum ModelAction {
 }
 #[derive(Subcommand, Debug)]
 pub enum ProofAction {
-    Plan { input: PathBuf },
-    Counterexample { input: PathBuf },
+    Plan {
+        input: PathBuf,
+        /// Knowledge catalogue (KnowledgeUnit JSON array or single unit). Defaults to the bundled
+        /// legacy catalogue; e.g. mirp/knowledge/usm_math_v0_1_1/catalogue/all_with_legacy.json.
+        #[arg(long)]
+        knowledge: Option<PathBuf>,
+    },
+    Counterexample {
+        input: PathBuf,
+    },
 }
 #[derive(Subcommand, Debug)]
 pub enum KnowledgeAction {
