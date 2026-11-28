@@ -832,6 +832,87 @@ fn dsn_integrates_scientific_functions_exactly() {
 }
 
 #[test]
+fn dsn_matches_substitution_and_repeated_integration_by_parts() {
+    let substitution = run(&["algebra", r"\int{x exp(x²)}\,dx"], 0);
+    let result = &substitution["result"];
+    assert_eq!(result["verification"]["status"], "EXACT");
+    let step = &result["answer"]["result"]["steps"][0];
+    assert_eq!(step["rule"], "substitution");
+    assert_eq!(
+        step["detail"]["differential"],
+        json!({"op":"mul","args":[{"op":"integer","args":2},{"op":"variable","args":"x"}]})
+    );
+    let rows = result["dsn_notation"].as_str().unwrap();
+    assert!(rows.contains(r"\frac{1}{2}\,\int \exp(u)\,du"));
+    assert!(rows.ends_with(r"(\frac{1}{2} \cdot \exp((x)^{2})) + C"));
+
+    let parts = run(&["algebra", r"\int{x exp(x)}\,dx"], 0);
+    let result = &parts["result"];
+    let step = &result["answer"]["result"]["steps"][0];
+    assert_eq!(step["rule"], "parts");
+    assert_eq!(step["detail"]["du"], json!({"op":"integer","args":1}));
+    let rows = result["dsn_notation"].as_str().unwrap();
+    assert!(rows.contains(r"\int u\,dv = uv - \int v\,du"));
+    assert!(rows.ends_with(r"((x \cdot \exp(x)) - \exp(x)) + C"));
+
+    for (input, expected, rule, count) in [
+        (
+            r"\int_{0}^{1}{x exp(x²)}\,dx",
+            r"((\frac{1}{2} \cdot \mathrm{e}) - \frac{1}{2})",
+            "substitution",
+            1,
+        ),
+        (
+            r"\int_{0}^{1}{cos(t^2+2t)(2+2t)}\,dt",
+            r"\sin(3)",
+            "substitution",
+            1,
+        ),
+        (r"\int_{-1}^{1}{x ln(x²+1)}\,dx", "0", "substitution", 1),
+        (r"\int_{0}^{1}{x exp(x)}\,dx", "1", "parts", 1),
+        (
+            r"\int_{0}^{1}{x² exp(x)}\,dx",
+            r"(\mathrm{e} - 2)",
+            "parts",
+            2,
+        ),
+        (
+            r"\int_{0}^{\pi/2}{x cos(x)}\,dx",
+            r"((\frac{1}{2} \cdot \pi) - 1)",
+            "parts",
+            1,
+        ),
+    ] {
+        let response = run(&["algebra", input], 0);
+        let result = &response["result"];
+        assert_eq!(result["verification"]["status"], "EXACT");
+        assert!(
+            result["dsn_notation"]
+                .as_str()
+                .unwrap()
+                .ends_with(&format!(" = {expected}")),
+            "{input}: {result}"
+        );
+        let steps = result["answer"]["result"]["steps"].as_array().unwrap();
+        assert_eq!(
+            steps.iter().filter(|step| step["rule"] == rule).count(),
+            count
+        );
+    }
+    for (input, message) in [
+        (r"\int{x exp(x^3)}\,dx", "unsupported exact integral"),
+        (r"\int_{-1}^{1}{x ln(x²)}\,dx", "positive argument"),
+        (r"\int_{0}^{2}{x tan(x²)}\,dx", "tangent pole"),
+    ] {
+        let result = run(&["algebra", input], 4);
+        assert!(result["result"]["diagnostic"]
+            .as_str()
+            .unwrap()
+            .contains(message));
+    }
+}
+
+#[test]
 fn dsn_quantifiers_build_closed_typed_mathir_and_respect_scope() {
     let directory = temp();
     let input = directory.join("goal.dsn");

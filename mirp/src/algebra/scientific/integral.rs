@@ -7,6 +7,8 @@ use num_traits::{One, ToPrimitive, Zero};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+mod product;
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Integral {
     pub variable: String,
@@ -21,6 +23,25 @@ pub struct IntegralStep {
     pub integrand: Expr,
     pub primitive: Expr,
     pub rule: IntegralRule,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<IntegralDetail>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum IntegralDetail {
+    Substitution {
+        argument: Expr,
+        differential: Expr,
+        factor: Expr,
+        outer: Expr,
+    },
+    Parts {
+        u: Expr,
+        du: Expr,
+        dv: Expr,
+        v: Expr,
+    },
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -33,6 +54,7 @@ pub enum IntegralRule {
     Trigonometric,
     Exponential,
     Parts,
+    Substitution,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -238,6 +260,7 @@ impl Integration {
                     }
                     (div(self.primitive(a)?, divisor), ConstantFactor)
                 }
+                Mul(..) => return self.product(expr),
                 Sin(a) | Cos(a) | Tan(a) | Exp(a) | Ln(a) | Log(a) => self.elementary(expr, a)?,
                 Pow(base, exponent) if matches!(base.as_ref(), E) => {
                     self.elementary(&Exp(exponent.clone()), exponent)?
@@ -283,12 +306,23 @@ impl Integration {
                 _ => return Err(unsupported()),
             }
         };
-        charge(expr, 0, &mut self.budget)?;
+        self.record(expr.clone(), primitive, rule, None)
+    }
+
+    fn record(
+        &mut self,
+        integrand: Expr,
+        primitive: Expr,
+        rule: IntegralRule,
+        detail: Option<IntegralDetail>,
+    ) -> Result<Expr, String> {
+        charge(&integrand, 0, &mut self.budget)?;
         charge(&primitive, 0, &mut self.budget)?;
         self.steps.push(IntegralStep {
-            integrand: expr.clone(),
+            integrand,
             primitive: primitive.clone(),
             rule,
+            detail,
         });
         Ok(primitive)
     }
@@ -300,72 +334,83 @@ impl Integration {
         if slope.is_zero() {
             return Ok((mul(reduce(expr.clone())?, self.variable.clone()), Constant));
         }
-        let u = || input.clone();
-        let primitive = match expr {
-            Sin(_) => (neg(Cos(Box::new(u()))), Trigonometric),
-            Cos(_) => (Sin(Box::new(u())), Trigonometric),
-            Tan(_) => (
-                div(
-                    neg(Ln(Box::new(pow(Cos(Box::new(u())), Integer(2))))),
-                    Integer(2),
-                ),
-                Trigonometric,
-            ),
-            Exp(_) => (Exp(Box::new(u())), Exponential),
-            Ln(_) | Log(_) => {
-                let parts = sub(mul(u(), Ln(Box::new(u()))), u());
-                let value = if matches!(expr, Log(_)) {
-                    div(parts, Ln(Box::new(Integer(10))))
-                } else {
-                    parts
-                };
-                (value, Parts)
-            }
-            _ => unreachable!(),
-        };
-        Ok((
-            mul(rational_expr(&slope.recip())?, primitive.0),
-            primitive.1,
-        ))
+        let (primitive, rule) = elementary_primitive(expr, input);
+        Ok((mul(rational_expr(&slope.recip())?, primitive), rule))
+    }
+
+    fn interval(&self) -> Option<[Q; 2]> {
+        self.interval.as_ref().map(|[a, b]| {
+            [
+                a[0].clone().min(b[0].clone()),
+                a[1].clone().max(b[1].clone()),
+            ]
+        })
     }
 
     fn validate_domain(&self, expr: &Expr, slope: &Q, offset: &Q) -> Result<(), String> {
-        let interval = match &self.interval {
-            Some([a, b]) => ordered(
-                a[0].clone().min(b[0].clone()),
-                a[1].clone().max(b[1].clone()),
-            ),
+        let interval = match self.interval() {
+            Some(interval) => interval,
             None if slope.is_zero() => [Q::zero(), Q::zero()],
             None => return Ok(()),
         };
         let [a, b] = interval.map(|x| slope * x + offset);
-        let [a, b] = ordered(a, b);
-        match expr {
-            Ln(_) | Log(_) if a <= Q::zero() => Err(invalid(
-                "logarithm requires a positive argument throughout the integration interval",
-            )),
-            Tan(_) => {
-                let [p, q] = pi_enclosure();
-                let lower = (&a / &p).min(a / &q);
-                let upper = (&b / &p).max(b / &q);
-                let half = Q::new(1.into(), 2.into());
-                let first_pole = (lower - &half).ceil();
-                let last_pole = (upper - &half).floor();
-                if first_pole <= last_pole {
-                    Err(invalid(
-                        "integration interval contains or cannot be separated from a tangent pole",
-                    ))
-                } else {
-                    Ok(())
-                }
-            }
-            _ => Ok(()),
+        validate_range(expr, ordered(a, b))
+    }
+}
+
+fn elementary_primitive(expr: &Expr, input: &Expr) -> (Expr, IntegralRule) {
+    use IntegralRule::*;
+    let u = || input.clone();
+    match expr {
+        Sin(_) => (neg(Cos(Box::new(u()))), Trigonometric),
+        Cos(_) => (Sin(Box::new(u())), Trigonometric),
+        Tan(_) => (
+            div(
+                neg(Ln(Box::new(pow(Cos(Box::new(u())), Integer(2))))),
+                Integer(2),
+            ),
+            Trigonometric,
+        ),
+        Exp(_) => (Exp(Box::new(u())), Exponential),
+        Ln(_) | Log(_) => {
+            let parts = sub(mul(u(), Ln(Box::new(u()))), u());
+            let value = if matches!(expr, Log(_)) {
+                div(parts, Ln(Box::new(Integer(10))))
+            } else {
+                parts
+            };
+            (value, Parts)
         }
+        _ => unreachable!(),
+    }
+}
+
+fn validate_range(expr: &Expr, [a, b]: [Q; 2]) -> Result<(), String> {
+    match expr {
+        Ln(_) | Log(_) if a <= Q::zero() => Err(invalid(
+            "logarithm requires a positive argument throughout the integration interval",
+        )),
+        Tan(_) => {
+            let [p, q] = pi_enclosure();
+            let lower = (&a / &p).min(a / &q);
+            let upper = (&b / &p).max(b / &q);
+            let half = Q::new(1.into(), 2.into());
+            let first_pole = (lower - &half).ceil();
+            let last_pole = (upper - &half).floor();
+            if first_pole <= last_pole {
+                Err(invalid(
+                    "integration interval contains or cannot be separated from a tangent pole",
+                ))
+            } else {
+                Ok(())
+            }
+        }
+        _ => Ok(()),
     }
 }
 
 fn unsupported() -> String {
-    invalid("unsupported exact integral: expected affine function arguments, supported powers, or linear combinations")
+    invalid("unsupported exact integral: expression does not match a supported integration rule")
 }
 
 fn constant(expr: &Expr) -> Result<Expr, String> {

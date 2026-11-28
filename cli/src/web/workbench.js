@@ -20,6 +20,8 @@
     logarithm: ["algebra", "f(x)=ln(x); f(e)"],
     derivative: ["algebra", String.raw`\frac{d}{dx}{\sin(2x)+\ln(x)}`],
     integral: ["algebra", String.raw`\int_{0}^{\pi}{\sin(x)}\,dx`],
+    substitution: ["algebra", String.raw`\int{x\exp(x^{2})}\,dx`],
+    parts: ["algebra", String.raw`\int{x\exp(x)}\,dx`],
   };
 
   function math(target, source) {

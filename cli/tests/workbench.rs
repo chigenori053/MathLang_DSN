@@ -185,6 +185,34 @@ fn workbench_reuses_all_three_calculation_paths_and_checks_request_origin() {
         .unwrap()
         .contains("\"interval\":"));
 
+    for (input, method, formula, answer) in [
+        (
+            r"\int{x exp(x²)}\,dx",
+            "置換積分",
+            r"\int \exp(u)\,du",
+            r"(\frac{1}{2} \cdot \exp((x)^{2})) + C",
+        ),
+        (
+            r"\int{x exp(x)}\,dx",
+            "部分積分",
+            r"uv - \int v\,du",
+            r"((x \cdot \exp(x)) - \exp(x)) + C",
+        ),
+    ] {
+        let (code, result) = post("algebra", input, origin);
+        assert_eq!(code, 200);
+        assert_eq!(result["status"], "厳密な積分結果");
+        assert!(result["answer"].as_str().unwrap().ends_with(answer));
+        for snippet in [method, formula] {
+            assert!(result["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row.as_str().unwrap().contains(snippet)));
+        }
+        assert!(result["graph"].as_str().unwrap().contains(r#""op":"exp"#));
+    }
+
     let (code, invalid) = post("algebra", "x^{6}", origin);
     assert_eq!(code, 422);
     assert!(invalid["error"].as_str().unwrap().contains("exponent"));

@@ -3,7 +3,7 @@ mod integral;
 pub(super) use derivative::differentiate;
 pub use derivative::{Derivative, DerivativeRule};
 pub(super) use integral::integrate;
-pub use integral::{Integral, IntegralRule};
+pub use integral::{Integral, IntegralDetail, IntegralRule};
 
 use super::{call, invalid, name, syntax, AlgebraAnswer, AlgebraResult, Bindings, Q};
 use crate::exact::{ExactExpression, ExactOrdering, ExactRational, RadicalTerm};
@@ -276,6 +276,11 @@ impl Parser<'_> {
             }
         };
         loop {
+            if self.peek() == "²" && min <= 4 {
+                self.take();
+                value = Expr::Pow(Box::new(value), Box::new(Expr::Integer(2)));
+                continue;
+            }
             type Build = fn(Box<Expr>, Box<Expr>) -> Expr;
             let (priority, right, op, implicit): (u8, u8, Build, bool) = match self.peek() {
                 "+" => (1, 2, Expr::Add, false),

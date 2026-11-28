@@ -1,7 +1,7 @@
 use crate::{Error, Result};
 use mathlang_mirp::algebra::scientific::{
-    Derivative, DerivativeRule, Expr as ScientificExpr, Integral, IntegralRule, NamedConstant,
-    Scientific,
+    Derivative, DerivativeRule, Expr as ScientificExpr, Integral, IntegralDetail, IntegralRule,
+    NamedConstant, Scientific,
 };
 use mathlang_mirp::algebra::{AlgebraAnswer, SystemStatus};
 use mathlang_mirp::calculation::CalculationRequest;
@@ -117,10 +117,45 @@ fn render_derivative(result: &Derivative) -> String {
 fn render_integral(result: &Integral) -> String {
     let expr = |expression: &ScientificExpr| scientific_expr(expression, true);
     let variable = expr(&ScientificExpr::Variable(result.variable.clone()));
-    let mut rows: Vec<_> = result
-        .steps
-        .iter()
-        .map(|step| {
+    let mut rows = Vec::new();
+    let u = if result.variable == "u" { "w" } else { "u" };
+    let v_symbol = if result.variable == "v" { "z" } else { "v" };
+    for step in &result.steps {
+        match &step.detail {
+            Some(IntegralDetail::Substitution {
+                argument,
+                differential,
+                factor,
+                outer,
+            }) => {
+                rows.push(format!(
+                    r"{u} = {},\quad d{u} = {}\,d{variable}\quad\text{{置換積分}}",
+                    expr(argument),
+                    expr(differential)
+                ));
+                let factor = match factor {
+                    ScientificExpr::Integer(1) => String::new(),
+                    ScientificExpr::Integer(-1) => "-".into(),
+                    _ => format!(r"{}\,", expr(factor)),
+                };
+                rows.push(format!(
+                    r"\int {}\,d{variable} = {factor}\int {}\,d{u}",
+                    expr(&step.integrand),
+                    expr(outer)
+                ));
+            }
+            Some(IntegralDetail::Parts {
+                u: choice,
+                du,
+                dv,
+                v,
+            }) => {
+                rows.push(format!(r"{u} = {},\quad d{u} = {}\,d{variable},\quad d{v_symbol} = {}\,d{variable},\quad {v_symbol} = {}\quad\text{{部分積分}}", expr(choice), expr(du), expr(dv), expr(v)));
+                rows.push(format!(r"\int {u}\,d{v_symbol} = {u}{v_symbol} - \int {v_symbol}\,d{u} = {}\cdot {} - \int {}\cdot {}\,d{variable}", expr(choice), expr(v), expr(v), expr(du)));
+            }
+            None => {}
+        }
+        rows.push({
             let rule = match step.rule {
                 IntegralRule::Constant => "定数の積分",
                 IntegralRule::Linear => "積分の線形性",
@@ -128,15 +163,17 @@ fn render_integral(result: &Integral) -> String {
                 IntegralRule::Power => "べき乗の積分",
                 IntegralRule::Trigonometric => "三角関数の積分・置換",
                 IntegralRule::Exponential => "指数関数の積分・置換",
+                IntegralRule::Parts if step.detail.is_some() => "部分積分の結果",
                 IntegralRule::Parts => "部分積分・置換",
+                IntegralRule::Substitution => "置換を戻す",
             };
             format!(
                 r"\frac{{d}}{{d{variable}}}\left[{}\right] = {}\quad\text{{{rule}}}",
                 expr(&step.primitive),
                 expr(&step.integrand)
             )
-        })
-        .collect();
+        });
+    }
     let integrand = expr(&result.integrand);
     let primitive = expr(&result.primitive);
     if let Some(definite) = &result.definite {
