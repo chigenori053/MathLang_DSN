@@ -59,6 +59,8 @@ pub enum AlgebraExpression {
     Multiply(Box<Self>, Box<Self>),
     Square(Box<Self>),
     Divide(Box<Self>, Box<Self>),
+    NamedVariable(String),
+    Power(Box<Self>, u8),
 }
 
 impl AlgebraExpression {
@@ -108,6 +110,7 @@ impl AlgebraExpression {
                 }
                 Some(p.map(|n| n / divisor))
             }
+            Self::NamedVariable(_) | Self::Power(..) => None,
         }
     }
 }

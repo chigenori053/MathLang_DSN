@@ -82,6 +82,9 @@ fn rational_polynomial(expr: &Expr) -> Result<[Q; 3], String> {
             }
             Ok(rational_polynomial(a)?.map(|term| term / &divisor))
         }
+        Expr::NamedVariable(_) | Expr::Power(..) => {
+            return Err("solve expects variable x and powers 1 or 2".into());
+        }
     }?;
     if terms
         .iter()
@@ -408,7 +411,7 @@ fn parse_polynomial(text: &str, dsn: bool) -> Result<Polynomial, String> {
     })
 }
 
-fn parse_expression(text: &str, dsn: bool) -> Result<Expr, String> {
+pub(crate) fn parse_expression(text: &str, dsn: bool) -> Result<Expr, String> {
     let tokens = tokenize(text, dsn)?;
     if dsn && tokens.len() > 512 {
         return Err("DSN equation side exceeds 512 tokens".into());
@@ -448,6 +451,36 @@ fn tokenize(text: &str, dsn: bool) -> Result<Vec<String>, String> {
             tokens.push("^".into());
             tokens.push("2".into());
             i += 1;
+        } else if dsn && chars[i].is_ascii_alphabetic() {
+            let start = i;
+            i += 1;
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            let mut name: String = chars[start..i].iter().collect();
+            if name.ends_with('_') && chars.get(i) == Some(&'{') {
+                i += 1;
+                let digits = i;
+                while i < chars.len() && chars[i].is_ascii_digit() {
+                    i += 1;
+                }
+                if i == digits || chars.get(i) != Some(&'}') {
+                    return Err("expected a numeric subscript".into());
+                }
+                name.extend(&chars[digits..i]);
+                i += 1;
+            }
+            if tokens
+                .last()
+                .is_some_and(|previous: &String| previous.parse::<i64>().is_ok() || previous == "}")
+            {
+                tokens.push("*".into());
+            }
+            if name.len() > 80 {
+                return Err("identifier exceeds 80 characters".into());
+            }
+            tokens.push(name);
+            continue;
         } else if "x+-()^".contains(chars[i])
             || if dsn {
                 "{}".contains(chars[i])
@@ -456,9 +489,9 @@ fn tokenize(text: &str, dsn: bool) -> Result<Vec<String>, String> {
             }
         {
             if chars[i] == 'x'
-                && tokens.last().is_some_and(|previous: &String| {
-                    previous.parse::<i64>().is_ok() || (dsn && previous == "}")
-                })
+                && tokens
+                    .last()
+                    .is_some_and(|previous: &String| previous.parse::<i64>().is_ok())
             {
                 tokens.push("*".into());
             }
@@ -515,18 +548,31 @@ fn parse_power(t: &[String], p: &mut usize, dsn: bool) -> Result<Expr, String> {
     let mut left = parse_atom(t, p, dsn)?;
     if t.get(*p).map(String::as_str) == Some("^") {
         *p += 1;
-        let square: &[&str] = if dsn { &["{", "2", "}"] } else { &["2"] };
-        if !t.get(*p..).is_some_and(|tokens| {
-            tokens
-                .iter()
-                .map(String::as_str)
-                .take(square.len())
-                .eq(square.iter().copied())
-        }) {
-            return Err("only square is supported".into());
+        if dsn {
+            let [open, exponent, close, ..] = &t[*p..] else {
+                return Err("expected exponent in braces".into());
+            };
+            if open != "{" || close != "}" {
+                return Err("expected exponent in braces".into());
+            }
+            let exponent = exponent
+                .parse::<u8>()
+                .ok()
+                .filter(|n| *n <= 5)
+                .ok_or("expected an integer exponent from 0 to 5")?;
+            *p += 3;
+            left = match exponent {
+                1 => left,
+                2 => Expr::Square(Box::new(left)),
+                _ => Expr::Power(Box::new(left), exponent),
+            };
+        } else {
+            if t.get(*p).map(String::as_str) != Some("2") {
+                return Err("only square is supported".into());
+            }
+            *p += 1;
+            left = Expr::Square(Box::new(left));
         }
-        *p += square.len();
-        left = Expr::Square(Box::new(left));
     }
     Ok(left)
 }
@@ -536,6 +582,9 @@ fn parse_atom(t: &[String], p: &mut usize, dsn: bool) -> Result<Expr, String> {
     *p += 1;
     match token {
         "x" => Ok(Expr::Variable),
+        name if dsn && name.starts_with(|c: char| c.is_ascii_alphabetic()) => {
+            Ok(Expr::NamedVariable(name.into()))
+        }
         r"\frac" if dsn => {
             let mut group = || -> Result<Expr, String> {
                 if t.get(*p).map(String::as_str) != Some("{") {

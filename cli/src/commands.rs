@@ -123,6 +123,27 @@ fn resource_error(message: String) -> Error {
     Error::new(code, message)
 }
 
+fn run_algebra(source: &str, e: &mut Value) -> Result<()> {
+    let mut child = Process::new(std::env::current_exe().map_err(|e| Error::new(5, e))?);
+    child.arg("__algebra-worker");
+    let output = crate::process::capture_with_input(
+        &mut child,
+        std::time::Duration::from_secs(300),
+        Some(source.as_bytes().to_vec()),
+    )?;
+    e["result"] = serde_json::from_slice(&output.stdout).map_err(|e| Error::new(5, e))?;
+    if !output.status.success() {
+        return Err(Error::new(
+            output.status.code().unwrap_or(5),
+            &e["result"]["diagnostic"],
+        ));
+    }
+    let answer =
+        serde_json::from_value(e["result"]["answer"].clone()).map_err(|e| Error::new(9, e))?;
+    e["result"]["dsn_notation"] = json!(notation::render_algebra(&answer));
+    Ok(())
+}
+
 pub fn execute(cli: &Cli, config: &Config, e: &mut Value) -> Result<()> {
     match &cli.command {
         Command::Model { action } => {
@@ -183,6 +204,15 @@ pub fn execute(cli: &Cli, config: &Config, e: &mut Value) -> Result<()> {
             within,
         } => {
             let dsn = *input_notation == SolveNotation::Dsn;
+            if dsn && problem.trim_start().starts_with(r"\begin{cases}") {
+                if check_solutions.is_some() || within.is_some() {
+                    return Err(Error::new(
+                        4,
+                        "solution-set and interval flags require a quadratic equation",
+                    ));
+                }
+                return run_algebra(problem, e);
+            }
             if !dsn && (check_solutions.is_some() || within.is_some()) {
                 return Err(Error::new(
                     2,
@@ -257,6 +287,7 @@ pub fn execute(cli: &Cli, config: &Config, e: &mut Value) -> Result<()> {
                 e["result"]["dsn_notation"] = json!(text);
             }
         }
+        Command::Algebra { expression } => run_algebra(expression, e)?,
         Command::Numerical { input } => {
             let request: mathlang_verification::numerical::Request = read(input)?;
             request.validate().map_err(|e| Error::new(4, e))?;

@@ -22,6 +22,7 @@
 | `evidence validate DIR` | 同じ読み取り専用検査。任意 `--obligation FILE`、`--registry FILE` |
 | `solve TEXT` | 既存MIRP native solver/ReasonScript。結果・計画・SemanticStateを返す |
 | `solve --input-notation dsn EQUATION` | DSN 数式記法の二次方程式を同じソルバーで解き、解と途中式を表示する。[二次方程式の記法](#dsn-記法の二次方程式) |
+| `algebra EXPRESSION` | DSN の多項式を展開・簡約し、変数の代入、関数評価、2元1次連立方程式の解法を実行する。[代数式・関数・連立方程式の記法](#dsn-記法の代数式関数連立方程式) |
 | `compute FILE` | 平方根式の簡約・等値・大小比較、記述統計・分散・共分散・重み正規化・離散期待値・座標平面の幾何計算と全交点・単位付き古典物理計算・有限次元量子計算をKnowledgeから実行し、独立検算・説明・SemanticStateを返す。[入力と契約](EXACT_CALCULATIONS.md) |
 | `compute FILE --input-notation dsn` | 分数と平方根の有限和を簡約・検算し、同じ記法で表示する。[DSN 数式記法](EXACT_CALCULATIONS.md#dsn-数式記法) |
 | `compute FILE --dsn-output` | JSON入力の計算結果をDSN記法で表示する。統計、座標・ベクトル、物理量、行列・ブラケットを含む |
@@ -83,7 +84,23 @@ mathlang solve --input-notation dsn '\frac{x^{2}}{2}-1=0' \
 | 4 | 多変数・高次式・関数・連立方程式のDSN入力 | 変数・関数の宣言、式の優先順位、定義域を仕様化し、対応する実行器に接続する |
 | 5 | 総和・微積分・量化式のDSN入力 | 束縛変数の範囲を定める。まず既存の有理係数多項式の微積分とMathIRの量化式を対象にする |
 
-段階1〜3を実装済み。段階4〜5は、MathIRからの関数・論理式の表示を先行し、DSN入力と計算の拡張が残っている。
+段階1〜4を実装済み。段階4の範囲は下記の多項式・関数・2元1次連立方程式。段階5では総和・微積分・量化式のDSN入力を追加する。
+
+## DSN 記法の代数式・関数・連立方程式
+
+```sh
+mathlang algebra '(t-1)^{5}'
+mathlang algebra 'x^{3}\cdot y + z \mid x=2, y=3, z=1'
+mathlang algebra 't^{3} + a_{1} \mid a_1=\frac{3}{2}'
+mathlang algebra 'f(t)=\frac{t^{5}+1}{2}; f(2)'
+mathlang solve --input-notation dsn '\begin{cases} 2u+v=3 \\ u-v=1 \end{cases}'
+```
+
+- **多項式と代入**。指数は `^{0}` から `^{5}` までで、多項式の次数は最大5。累乗、単項の符号、掛け算、足し引きの順に解釈する。積には `\cdot` を使い、`2t` のような係数も受け付ける。変数名は半角英字から始まり、続きに半角英数字と `_` を使える。`a_{1}` と `a_1` は同じ名前。`\mid` に続く代入値は有理定数で、代入後に自由変数を1個まで残せる。`\frac{式}{分母}` の分母は代入・簡約後に非零の有理定数である必要がある。`PolyEvaluate` の係数を Rust の有理数計算で検算する。
+- **関数**。`f(t)=式; f(引数)` の形で、1変数の多項式関数を定義して評価する。引数は厳密な有理定数。`JFunctionValue` の上限により、既約分数の分子の絶対値と分母は各20まで。定義の係数は `PolyEvaluate`、関数値は `JFunctionValue` を通し、それぞれ独立に検算する。
+- **連立方程式**。`\begin{cases} ... \\ ... \end{cases}` に1次方程式を2本書く。変数は式中の名前から決まり、語順を指定する場合や式に現れない変数を宣言する場合は `\mid u,v` を末尾に付ける。名前が `x`、`y` の一方だけ現れる場合や変数が現れない場合は `x,y` を使う。各式の分母を払った整数の係数・定数は絶対値10,000まで。`JSolveSystem` で解を求め、代入と階数の検査で一意解・解なし・無限個を確認する。`algebra` でも同じ記法で実行できる。
+
+多項式計算は、`PolyEvaluate` の最大64ノードと、共通分母・係数の絶対値1,000,000の範囲で実行する。`--format text` は DSN 表記を出力し、`--format json` は `result.answer` に厳密値、`result.verification` に検算結果、`result.trace` に ReasonScript の実行記録を返す。高次式の機能は展開・簡約・代入・関数評価を対象とする。
 
 ## pipeline：DSN経路 → Lean
 

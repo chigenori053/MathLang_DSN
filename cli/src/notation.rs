@@ -1,9 +1,67 @@
 use crate::{Error, Result};
+use mathlang_mirp::algebra::{AlgebraAnswer, SystemStatus};
 use mathlang_mirp::calculation::CalculationRequest;
 use mathlang_mirp::exact::{
     ExactComparison, ExactExpression, ExactOrdering, ExactRational, RadicalTerm,
 };
 use mathlang_mirp::native::{MathLangResult, QuadraticRoot};
+
+pub(crate) fn render_algebra(answer: &AlgebraAnswer) -> String {
+    use crate::calculation_display::rational;
+    match answer {
+        AlgebraAnswer::Polynomial {
+            variable,
+            coefficients,
+        } => {
+            let mut terms = String::new();
+            for (power, value) in coefficients.iter().enumerate().rev() {
+                if value.numerator == "0" {
+                    continue;
+                }
+                let coefficient = rational(value);
+                let (negative, magnitude) = coefficient
+                    .strip_prefix('-')
+                    .map_or((false, coefficient.as_str()), |s| (true, s));
+                if !terms.is_empty() {
+                    terms.push_str(if negative { " - " } else { " + " });
+                } else if negative {
+                    terms.push('-');
+                }
+                if power == 0 || magnitude != "1" {
+                    terms.push_str(magnitude);
+                    if power != 0 {
+                        terms.push_str(r" \cdot ");
+                    }
+                }
+                if power != 0 {
+                    terms.push_str(variable.as_deref().unwrap_or("x"));
+                    if power > 1 {
+                        terms.push_str(&format!("^{{{power}}}"));
+                    }
+                }
+            }
+            if terms.is_empty() {
+                "0".into()
+            } else {
+                terms
+            }
+        }
+        AlgebraAnswer::FunctionValue {
+            name,
+            argument,
+            value,
+        } => format!("{name}({}) = {}", rational(argument), rational(value)),
+        AlgebraAnswer::LinearSystem {
+            variables: [x, y],
+            status,
+            values,
+        } => match (status, values) {
+            (_, Some([a, b])) => format!(r"{x} = {},\quad {y} = {}", rational(a), rational(b)),
+            (SystemStatus::InfiniteSolutions, None) => r"\text{解は無限個}".into(),
+            (_, None) => r"\varnothing".into(),
+        },
+    }
+}
 
 pub(crate) fn parse_solution_set(source: &str) -> Result<Vec<ExactExpression>> {
     let mut parser = Parser {

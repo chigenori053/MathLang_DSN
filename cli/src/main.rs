@@ -4,6 +4,27 @@ use serde_json::json;
 use std::io::{self, Write};
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|s| s == "__algebra-worker") {
+        let mut source = String::new();
+        let outcome = io::Read::read_to_string(&mut io::stdin(), &mut source)
+            .map_err(|e| format!("INPUT_SYNTAX: {e}"))
+            .and_then(|_| mathlang_mirp::algebra::calculate(&source));
+        let (value, code) = match outcome {
+            Ok(result) => (json!(result), 0),
+            Err(message) => {
+                let code = match message.split_once(':').map(|(kind, _)| kind) {
+                    Some("INPUT_SYNTAX") => 2,
+                    Some("CAPABILITY_INPUT_INVALID") => 4,
+                    Some("CAPABILITY_EXECUTION_FAILED") => 5,
+                    Some("RESOURCE_LIMIT") => 6,
+                    _ => 9,
+                };
+                (json!({"diagnostic":message}), code)
+            }
+        };
+        println!("{value}");
+        std::process::exit(code);
+    }
     if args.get(1).is_some_and(|s| s == "__numerical-worker") {
         let result = args
             .get(2)
@@ -129,6 +150,7 @@ fn main() {
         Command::Compare { .. } => "compare",
         Command::Evidence { .. } => "evidence",
         Command::Solve { .. } => "solve",
+        Command::Algebra { .. } => "algebra",
         Command::Compute { .. } => "compute",
         Command::Numerical { .. } => "numerical",
         Command::Pipeline { .. } => "pipeline",

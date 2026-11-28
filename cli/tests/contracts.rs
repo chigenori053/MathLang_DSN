@@ -481,6 +481,135 @@ fn dsn_output_formats_typed_calculation_results_and_proof_goals() {
 }
 
 #[test]
+fn dsn_algebra_normalizes_powers_and_substitutes_multiple_named_variables() {
+    for (input, expected, variable) in [
+        (
+            "(t-1)^{5}",
+            r"t^{5} - 5 \cdot t^{4} + 10 \cdot t^{3} - 10 \cdot t^{2} + 5 \cdot t - 1",
+            Some("t"),
+        ),
+        (
+            r"t^{3}+a_{1} \mid a_1=\frac{3}{2}",
+            r"t^{3} + \frac{3}{2}",
+            Some("t"),
+        ),
+        (r"x^{3}\cdot y+z \mid z=1, x=2, y=3", "25", None),
+        ("-t^{4}+(-t)^{4}", "0", Some("t")),
+    ] {
+        let result = run(&["algebra", "--", input], 0);
+        let value = &result["result"];
+        assert_eq!(value["dsn_notation"], expected);
+        assert_eq!(value["answer"]["variable"], json!(variable));
+        assert_eq!(value["verification"]["status"], "VERIFIED");
+        assert_eq!(value["trace"]["valid"], true);
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_mathlang"))
+        .args(["algebra", "t^{3}+1", "--format", "text"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "t^{3} + 1\n");
+
+    for (input, exit) in [
+        ("x^{6}", 2),
+        ("(x^{3})^{2}", 4),
+        ("x+y", 4),
+        (r"x \mid y=2", 4),
+        (r"x \mid x=1, x=2", 4),
+        (r"x \mid x=y", 4),
+        (r"\frac{1}{x}", 4),
+        (r"\frac{1}{x-1} \mid x=1", 4),
+    ] {
+        let result = run(&["algebra", "--", input], exit);
+        assert!(result["result"].get("answer").is_none());
+    }
+}
+
+#[test]
+fn dsn_algebra_evaluates_a_declared_function_with_exact_rationals() {
+    for (input, expected, num, den) in [
+        (
+            r"f(t)=\frac{t^{5}+1}{2}; f(2)",
+            r"f(2) = \frac{33}{2}",
+            "33",
+            "2",
+        ),
+        (
+            r"p(s)=s^{3}-s; p(\frac{1}{2})",
+            r"p(\frac{1}{2}) = -\frac{3}{8}",
+            "-3",
+            "8",
+        ),
+    ] {
+        let result = run(&["algebra", input], 0);
+        let value = &result["result"];
+        assert_eq!(value["dsn_notation"], expected);
+        assert_eq!(
+            value["answer"]["value"],
+            json!({"numerator": num, "denominator": den})
+        );
+        assert_eq!(value["trace"]["evaluation"]["status"], "CALCULATED");
+        assert_eq!(value["verification"]["status"], "VERIFIED");
+    }
+    for (input, exit) in [
+        ("f(t)=t^{3}; g(2)", 4),
+        ("f(t)=x+t; f(2)", 4),
+        ("f(t^{1})=t; f(2)", 2),
+        (r"f(t)=t; f(\frac{1}{21})", 4),
+    ] {
+        run(&["algebra", input], exit);
+    }
+}
+
+#[test]
+fn dsn_solve_verifies_linear_system_roots_and_classifies_degenerate_cases() {
+    let cases = [
+        (
+            r"\begin{cases} \frac{v}{2}+u=2 \\ u-v=0 \end{cases}",
+            "SOLVED",
+            r"u = \frac{4}{3},\quad v = \frac{4}{3}",
+            Some(["u", "v"]),
+        ),
+        (
+            r"\begin{cases} 0=0 \\ u=-2 \end{cases}\mid v,u",
+            "INFINITE_SOLUTIONS",
+            r"\text{解は無限個}",
+            Some(["v", "u"]),
+        ),
+        (
+            r"\begin{cases} x+y=1 \\ 2x+2y=3 \end{cases}",
+            "CONTRADICTION",
+            r"\varnothing",
+            Some(["x", "y"]),
+        ),
+        (
+            r"\begin{cases} 0=1 \\ 0=0 \end{cases}",
+            "CONTRADICTION",
+            r"\varnothing",
+            Some(["x", "y"]),
+        ),
+    ];
+    for (input, status, expected, names) in cases {
+        let result = run(&["solve", "--input-notation", "dsn", input], 0);
+        let value = &result["result"];
+        assert_eq!(value["answer"]["status"], status);
+        assert_eq!(value["answer"]["variables"], json!(names));
+        assert_eq!(value["trace"]["evaluation"]["status"], status);
+        assert_eq!(value["dsn_notation"], expected);
+        assert_eq!(value["verification"]["status"], "VERIFIED");
+    }
+    let algebra = run(&["algebra", cases[0].0], 0);
+    assert_eq!(algebra["result"]["answer"]["status"], "SOLVED");
+    for (input, exit) in [
+        (r"\begin{cases} x^{2}+y=1 \\ x-y=1 \end{cases}", 4),
+        (r"\begin{cases} x+y=1 \\ x-y=1 \end{cases}\mid x,x", 4),
+        (r"\begin{cases} x+y=1 \\ x-y=1 \\ x=1 \end{cases}", 2),
+    ] {
+        run(&["solve", "--input-notation", "dsn", input], exit);
+    }
+}
+
+#[test]
 fn rational_statistics_and_radical_operations_have_cli_evidence() {
     let fixtures = std::path::Path::new(mathlang_cli::ROOT).join("mirp/fixtures/calculation");
     for (file, id, kind) in [

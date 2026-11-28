@@ -141,7 +141,7 @@ fn small(value: &Rational) -> String {
     rational(&ExactRational::new(value.numerator, value.denominator))
 }
 
-fn rational(value: &ExactRational) -> String {
+pub(crate) fn rational(value: &ExactRational) -> String {
     let n = &value.numerator;
     let d = &value.denominator;
     if d == "1" {

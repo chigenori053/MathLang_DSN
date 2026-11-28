@@ -91,6 +91,10 @@ pub enum Command {
         #[arg(long)]
         within: Option<String>,
     },
+    /// Normalize a DSN polynomial, evaluate a function, or solve a linear system.
+    Algebra {
+        expression: String,
+    },
     /// Compute from a JSON request or normalize an exact expression in DSN notation.
     Compute {
         input: PathBuf,
