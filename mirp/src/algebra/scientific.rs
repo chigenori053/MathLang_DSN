@@ -1,4 +1,8 @@
-use super::{call, invalid, name, syntax, AlgebraAnswer, AlgebraResult, Q};
+mod derivative;
+pub(super) use derivative::differentiate;
+pub use derivative::{Derivative, DerivativeRule};
+
+use super::{call, invalid, name, syntax, AlgebraAnswer, AlgebraResult, Bindings, Q};
 use crate::exact::{ExactExpression, ExactOrdering, ExactRational, RadicalTerm};
 use num_bigint::BigInt;
 use num_traits::{One, ToPrimitive, Zero};
@@ -71,6 +75,20 @@ fn builtin(word: &str) -> bool {
 }
 
 pub fn uses_scientific(source: &str) -> bool {
+    uses_scientific_unless_bound(source, |word| explicit_variable(source, word))
+}
+
+pub(super) fn uses_scientific_in_derivative(
+    source: &str,
+    variable: &str,
+    bindings: &Bindings,
+) -> bool {
+    uses_scientific_unless_bound(source, |word| {
+        word == variable || bindings.contains_key(word)
+    })
+}
+
+fn uses_scientific_unless_bound(source: &str, bound: impl Fn(&str) -> bool) -> bool {
     let mut remaining = source;
     while !remaining.is_empty() {
         let n = remaining
@@ -118,7 +136,7 @@ pub fn uses_scientific(source: &str) -> bool {
         if builtin(word) && tail.trim_start().starts_with(['(', '{']) {
             return true;
         }
-        if matches!(word, "e" | "pi") && !explicit_variable(source, word) {
+        if matches!(word, "e" | "pi") && !bound(word) {
             return true;
         }
         remaining = tail;
@@ -174,6 +192,7 @@ fn lex(input: &str) -> Result<Vec<&str>, String> {
 struct Parser<'a> {
     tokens: &'a [&'a str],
     bound: Option<&'a str>,
+    bindings: Option<&'a Bindings>,
 }
 impl Parser<'_> {
     fn peek(&self) -> &str {
@@ -224,6 +243,25 @@ impl Parser<'_> {
                     "ln" | r"\ln" => Expr::Ln(Box::new(self.group()?)),
                     "log" | r"\log" => Expr::Log(Box::new(self.group()?)),
                     token if Some(token) == self.bound => Expr::Variable(token.into()),
+                    token
+                        if self
+                            .bindings
+                            .is_some_and(|bindings| bindings.contains_key(token)) =>
+                    {
+                        let value = &self.bindings.unwrap()[token];
+                        let integer = |value: &BigInt| {
+                            value
+                                .to_i64()
+                                .map(Expr::Integer)
+                                .ok_or_else(|| invalid("binding exceeds i64"))
+                        };
+                        let numerator = integer(value.numer())?;
+                        if value.is_integer() {
+                            numerator
+                        } else {
+                            Expr::Div(Box::new(numerator), Box::new(integer(value.denom())?))
+                        }
+                    }
                     r"\pi" | "π" | "pi" => Expr::Pi,
                     r"\mathrm{e}" | "ℯ" | "e" => Expr::E,
                     token if token.starts_with(|c: char| c.is_ascii_digit()) => Expr::Integer(
@@ -267,10 +305,19 @@ impl Parser<'_> {
 }
 
 fn parse_expr(text: &str, bound: Option<&str>) -> Result<Expr, String> {
+    parse_with_bindings(text, bound, None)
+}
+
+fn parse_with_bindings(
+    text: &str,
+    bound: Option<&str>,
+    bindings: Option<&Bindings>,
+) -> Result<Expr, String> {
     let tokens = lex(text)?;
     let mut parser = Parser {
         tokens: &tokens,
         bound,
+        bindings,
     };
     let expr = parser.expression(0)?;
     if parser.tokens.is_empty() {

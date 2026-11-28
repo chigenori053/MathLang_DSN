@@ -1,7 +1,7 @@
 use crate::{Error, Result};
 use mathlang_mirp::{
     algebra::{
-        scientific::{Expr, Number, Scientific},
+        scientific::{Derivative, Expr, Number, Scientific},
         AlgebraAnswer, SystemStatus,
     },
     exact::ExactRational,
@@ -33,6 +33,8 @@ enum Series {
     Scientific {
         label: String,
         expression: Expr,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        domain: Option<Expr>,
     },
 }
 
@@ -65,6 +67,8 @@ fn data(result: &Value) -> Result<Graph> {
     let graph = if result.get("answer").is_some() {
         if result["verification"]["status"] != "VERIFIED"
             && result["answer"]["kind"] != "SCIENTIFIC"
+            && !(result["answer"]["kind"] == "SCIENTIFIC_DERIVATIVE"
+                && result["verification"]["status"] == "EXACT")
         {
             return Err(Error::new(4, "graph requires a verified algebra result"));
         }
@@ -211,6 +215,7 @@ fn exact_curve(
 fn algebra(answer: AlgebraAnswer, trace: &Value) -> Result<Graph> {
     match answer {
         AlgebraAnswer::Scientific { result } => scientific(result),
+        AlgebraAnswer::ScientificDerivative { result } => Ok(derivative(*result)),
         AlgebraAnswer::Polynomial {
             variable,
             coefficients,
@@ -323,6 +328,7 @@ fn scientific(result: Scientific) -> Result<Graph> {
         series: vec![Series::Scientific {
             label,
             expression: result.expression,
+            domain: None,
         }],
         status: if points.is_empty() {
             "関数を描画"
@@ -331,6 +337,36 @@ fn scientific(result: Scientific) -> Result<Graph> {
         },
         points,
     })
+}
+
+fn derivative(result: Derivative) -> Graph {
+    let label = |name, expression| {
+        format!(
+            "{name}({}) = {}",
+            result.variable,
+            crate::notation::scientific_expr(expression, false)
+        )
+    };
+    let original = label("f", &result.original);
+    let derivative = label("f'", &result.derivative);
+    Graph {
+        title: "元の関数と導関数のグラフ",
+        axes: [result.variable, "y".into()],
+        series: vec![
+            Series::Scientific {
+                label: original,
+                expression: result.original.clone(),
+                domain: None,
+            },
+            Series::Scientific {
+                label: derivative,
+                expression: result.derivative,
+                domain: Some(result.original),
+            },
+        ],
+        points: vec![],
+        status: "実線は元の関数、破線は導関数",
+    }
 }
 
 fn scientific_label(number: &Number) -> String {

@@ -86,6 +86,9 @@
 
   function curveSample(series, x) {
     const barriers = [];
+    if (series.domain && !Number.isFinite(scientificValue(series.domain, x, barriers))) {
+      return {value: NaN, barriers};
+    }
     const value = series.kind === "scientific"
       ? scientificValue(series.expression, x, barriers)
       : valueAt(series.coefficients, x);

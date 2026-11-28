@@ -23,9 +23,14 @@ fn calculate_with_bindings(operator: &str, tail: &str) -> Result<AlgebraResult, 
         r"\frac{d}" => derivative(tail, &bindings)?,
         _ => integral(tail, &bindings)?,
     };
+    let verification = if matches!(&answer, AlgebraAnswer::ScientificDerivative { .. }) {
+        json!({"status":"EXACT","method":"symbolic differentiation rules"})
+    } else {
+        json!({"status":"VERIFIED","method":"independent exact arithmetic"})
+    };
     Ok(AlgebraResult {
         answer,
-        verification: json!({"status":"VERIFIED","method":"independent exact arithmetic"}),
+        verification,
         trace,
     })
 }
@@ -167,8 +172,19 @@ fn sum(input: &str, bindings: &Bindings) -> Result<(AlgebraAnswer, Value), Strin
 fn derivative(input: &str, bindings: &Bindings) -> Result<(AlgebraAnswer, Value), String> {
     let (denominator, input) = group(input)?;
     let variable = binder(differential(denominator)?, bindings)?;
-    let (coefficients, source) =
-        polynomial_request(&parse(body(input)?)?, &[variable.clone()], bindings)?;
+    let input = body(input)?;
+    if super::scientific::uses_scientific_in_derivative(input, &variable, bindings)
+        || input.contains(r"\sqrt")
+    {
+        return super::scientific::differentiate(input, variable, bindings);
+    }
+    let expression = match parse(input) {
+        Err(_) if input.contains('^') => {
+            return super::scientific::differentiate(input, variable, bindings);
+        }
+        result => result?,
+    };
+    let (coefficients, source) = polynomial_request(&expression, &[variable.clone()], bindings)?;
     let expected = std::array::from_fn(|i| {
         if i == 5 {
             Q::zero()

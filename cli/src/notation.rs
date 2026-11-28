@@ -1,5 +1,7 @@
 use crate::{Error, Result};
-use mathlang_mirp::algebra::scientific::{Expr as ScientificExpr, NamedConstant, Scientific};
+use mathlang_mirp::algebra::scientific::{
+    Derivative, DerivativeRule, Expr as ScientificExpr, NamedConstant, Scientific,
+};
 use mathlang_mirp::algebra::{AlgebraAnswer, SystemStatus};
 use mathlang_mirp::calculation::CalculationRequest;
 use mathlang_mirp::exact::{
@@ -23,6 +25,7 @@ pub(crate) fn render_algebra(answer: &AlgebraAnswer, math_output: bool) -> Strin
     };
     match answer {
         AlgebraAnswer::Scientific { result } => render_scientific(result),
+        AlgebraAnswer::ScientificDerivative { result } => render_derivative(result),
         AlgebraAnswer::Polynomial {
             variable,
             coefficients,
@@ -76,6 +79,37 @@ pub(crate) fn render_algebra(answer: &AlgebraAnswer, math_output: bool) -> Strin
             (_, None) => r"\varnothing".into(),
         },
     }
+}
+
+fn render_derivative(result: &Derivative) -> String {
+    let variable = scientific_expr(&ScientificExpr::Variable(result.variable.clone()), true);
+    let mut rows = vec![format!(
+        "f({variable}) = {}",
+        scientific_expr(&result.original, true)
+    )];
+    rows.extend(result.steps.iter().map(|step| {
+        let rule = match step.rule {
+            DerivativeRule::Constant => "定数の微分",
+            DerivativeRule::Identity => "変数の微分",
+            DerivativeRule::Linear => "微分の線形性",
+            DerivativeRule::Product => "積の微分",
+            DerivativeRule::Quotient => "商の微分",
+            DerivativeRule::Power => "べき乗の微分",
+            DerivativeRule::Exponential => "指数関数の微分",
+            DerivativeRule::GeneralPower => "対数微分",
+            DerivativeRule::Chain => "合成関数の微分",
+        };
+        format!(
+            r"\frac{{d}}{{d{variable}}}\left[{}\right] = {}\quad\text{{{rule}}}",
+            scientific_expr(&step.original, true),
+            scientific_expr(&step.derivative, true)
+        )
+    }));
+    rows.push(format!(
+        "f'({variable}) = {}",
+        scientific_expr(&result.derivative, true)
+    ));
+    rows.join("\n")
 }
 
 fn render_scientific(result: &Scientific) -> String {
@@ -186,7 +220,7 @@ pub(crate) fn scientific_expr(expr: &ScientificExpr, tex: bool) -> String {
     let apply = |name, a| format!("{}{name}({})", if tex { r"\" } else { "" }, inner(a));
     match expr {
         Integer(n) => n.to_string(),
-        Variable(name) if tex => crate::formula_display::identifier(name),
+        Variable(name) if tex && name.len() != 1 => crate::formula_display::identifier(name),
         Variable(name) => name.clone(),
         Pi => if tex { r"\pi" } else { "π" }.into(),
         E => if tex { r"\mathrm{e}" } else { "e" }.into(),

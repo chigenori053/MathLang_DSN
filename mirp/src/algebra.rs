@@ -24,6 +24,9 @@ pub enum AlgebraAnswer {
     Scientific {
         result: scientific::Scientific,
     },
+    ScientificDerivative {
+        result: Box<scientific::Derivative>,
+    },
     Polynomial {
         variable: Option<String>,
         coefficients: [ExactRational; 6],

@@ -133,6 +133,32 @@ fn workbench_reuses_all_three_calculation_paths_and_checks_request_origin() {
         .unwrap()
         .contains("positive argument"));
 
+    let (code, derivative) = post("algebra", r"\frac{d}{dx}{\sin(2x)+\ln(x)}", origin);
+    assert_eq!(code, 200);
+    assert_eq!(derivative["status"], "厳密な導関数");
+    assert!(derivative["answer"]
+        .as_str()
+        .unwrap()
+        .starts_with("f'(x) = "));
+    assert!(derivative["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|step| step.as_str().unwrap().contains("合成関数の微分")));
+    let graph = derivative["graph"].as_str().unwrap();
+    let data = graph
+        .split_once(r#"<script id="graph-data" type="application/json">"#)
+        .unwrap()
+        .1
+        .split_once("</script>")
+        .unwrap()
+        .0;
+    let data: Value = serde_json::from_str(data).unwrap();
+    let series = data["series"].as_array().unwrap();
+    assert_eq!(series.len(), 2);
+    assert_eq!(series[1]["domain"], series[0]["expression"]);
+    assert!(series[1]["label"].as_str().unwrap().starts_with("f'(x) = "));
+
     let (code, invalid) = post("algebra", "x^{6}", origin);
     assert_eq!(code, 422);
     assert!(invalid["error"].as_str().unwrap().contains("exponent"));

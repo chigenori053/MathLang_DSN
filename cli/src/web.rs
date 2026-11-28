@@ -198,7 +198,9 @@ fn calculate(input: Input, config: &Config) -> Result<Value> {
         match graph::preview(result_data) {
             Ok((html, labels)) => {
                 graph_html = Some(html);
-                if result_data.get("answer").is_some() {
+                if result_data.get("answer").is_some()
+                    && result_data["answer"]["kind"] != "SCIENTIFIC_DERIVATIVE"
+                {
                     normalized = labels;
                 }
             }
@@ -219,6 +221,7 @@ fn calculate(input: Input, config: &Config) -> Result<Value> {
         ) {
             (Some("VERIFIED"), _) | (_, Some("COMPLETE")) => "検算済み",
             (Some("APPROXIMATE"), _) => "近似値",
+            (Some("EXACT"), _) => "厳密な導関数",
             (Some("SYMBOLIC"), _) => "関数式",
             (Some("UNKNOWN"), _) => "等式の厳密判定なし",
             (_, Some("PARTIAL")) => "一部の解を検算済み",

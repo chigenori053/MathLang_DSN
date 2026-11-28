@@ -671,6 +671,86 @@ fn dsn_calculus_reuses_verified_polynomials_for_sums_derivatives_and_integrals()
 }
 
 #[test]
+fn dsn_differentiates_scientific_functions_symbolically() {
+    for (input, output) in [
+        (r"\frac{d}{dx}{sin(x)}", r"f'(x) = \cos(x)"),
+        (r"\frac{d}{dx}{cos(x)}", r"f'(x) = -(\sin(x))"),
+        (r"\frac{d}{dx}{tan(x)}", r"f'(x) = \frac{1}{(\cos(x))^{2}}"),
+        (
+            r"\frac{d}{dt}{exp(2t)}",
+            r"f'(t) = (\exp((2 \cdot t)) \cdot 2)",
+        ),
+        (r"\frac{d}{dx}{e^{x}}", r"f'(x) = (\mathrm{e})^{x}"),
+        (r"\frac{d}{dx}{2^{x}}", r"f'(x) = ((2)^{x} \cdot \ln(2))"),
+        (r"\frac{d}{dx}{ln(x)}", r"f'(x) = \frac{1}{x}"),
+        (
+            r"\frac{d}{dx}{log(x)}",
+            r"f'(x) = \frac{1}{(x \cdot \ln(10))}",
+        ),
+        (
+            r"\frac{d}{dx}{\sqrt{x}}",
+            r"f'(x) = \frac{1}{(2 \cdot \sqrt{x})}",
+        ),
+        (r"\frac{d}{dx}{sin(π/6)}", "f'(x) = 0"),
+        (
+            r"\frac{d}{dt}{a sin(t)}\mid a=3",
+            r"f'(t) = (3 \cdot \cos(t))",
+        ),
+    ] {
+        let response = run(&["algebra", input], 0);
+        let result = &response["result"];
+        assert_eq!(result["verification"]["status"], "EXACT", "{input}");
+        assert_eq!(result["trace"]["operation"], "DIFFERENTIATE");
+        assert_eq!(
+            result["dsn_notation"].as_str().unwrap().lines().last(),
+            Some(output),
+            "{input}"
+        );
+    }
+    let response = run(
+        &[
+            "algebra",
+            r"\frac{d}{dx}{\frac{x sin(2x)}{exp(x)}+x^{x}+sin(x)^{2}}",
+        ],
+        0,
+    );
+    let steps = response["result"]["answer"]["result"]["steps"]
+        .as_array()
+        .unwrap();
+    for rule in [
+        "chain",
+        "product",
+        "quotient",
+        "general_power",
+        "power",
+        "linear",
+    ] {
+        assert!(steps.iter().any(|step| step["rule"] == rule), "{rule}");
+    }
+    let response = run(&["algebra", r"\frac{d}{dx}{sin(2x)+ln(x)}"], 0);
+    assert_eq!(
+        response["result"]["answer"]["result"]["derivative"],
+        json!({
+            "op":"add","args":[
+                {"op":"mul","args":[{"op":"integer","args":2},{"op":"cos","args":{"op":"mul","args":[{"op":"integer","args":2},{"op":"variable","args":"x"}]}}]},
+                {"op":"div","args":[{"op":"integer","args":1},{"op":"variable","args":"x"}]}
+            ]
+        })
+    );
+    for input in [
+        r"\frac{d}{dx}{sin(y)}",
+        r"\frac{d}{dx}{sin(x)}\mid x=2",
+        r"\frac{d}{dx}{ln(0)+sin(x)}",
+        r"\frac{d}{dx}{(-2)^{x}+sin(x)}",
+        r"\frac{d}{dx}{sin(x)/0}",
+    ] {
+        run(&["algebra", input], 4);
+    }
+    let polynomial = run(&["algebra", r"\frac{d}{de}{e^{2}}"], 0);
+    assert_eq!(polynomial["result"]["verification"]["status"], "VERIFIED");
+}
+
+#[test]
 fn dsn_quantifiers_build_closed_typed_mathir_and_respect_scope() {
     let directory = temp();
     let input = directory.join("goal.dsn");
