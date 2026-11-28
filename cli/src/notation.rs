@@ -1,4 +1,5 @@
 use crate::{Error, Result};
+use mathlang_mirp::algebra::scientific::{Expr as ScientificExpr, NamedConstant, Scientific};
 use mathlang_mirp::algebra::{AlgebraAnswer, SystemStatus};
 use mathlang_mirp::calculation::CalculationRequest;
 use mathlang_mirp::exact::{
@@ -21,6 +22,7 @@ pub(crate) fn render_algebra(answer: &AlgebraAnswer, math_output: bool) -> Strin
         identifier(name)
     };
     match answer {
+        AlgebraAnswer::Scientific { result } => render_scientific(result),
         AlgebraAnswer::Polynomial {
             variable,
             coefficients,
@@ -73,6 +75,132 @@ pub(crate) fn render_algebra(answer: &AlgebraAnswer, math_output: bool) -> Strin
             (SystemStatus::InfiniteSolutions, None) => r"\text{解は無限個}".into(),
             (_, None) => r"\varnothing".into(),
         },
+    }
+}
+
+fn render_scientific(result: &Scientific) -> String {
+    let expression = scientific_expr(&result.expression, true);
+    let value_text = |value: &mathlang_mirp::algebra::scientific::Number| {
+        value
+            .exact
+            .as_ref()
+            .map(render)
+            .unwrap_or_else(|| approximation(value.approximate))
+    };
+    let named = result.name.as_deref().unwrap_or("f");
+    let left = if let Some(argument) = &result.argument {
+        format!(
+            "{}({})",
+            crate::formula_display::identifier(named),
+            argument
+                .constant
+                .as_ref()
+                .map(|value| named_constant(value, true))
+                .unwrap_or_else(|| value_text(argument))
+        )
+    } else if let Some(variable) = &result.variable {
+        return format!(
+            "{}({}) = {expression}",
+            crate::formula_display::identifier(named),
+            crate::formula_display::identifier(variable)
+        );
+    } else {
+        expression.clone()
+    };
+    let answer = if let Some(value) = &result.value {
+        let relation = if value.exact.is_some() {
+            "="
+        } else {
+            r"\approx"
+        };
+        format!("{left} {relation} {}", value_text(value))
+    } else {
+        expression.clone()
+    };
+    if let Some(claim) = &result.claim {
+        let submitted = format!("{expression} = {}", scientific_expr(&claim.right, true));
+        return if submitted == answer {
+            answer
+        } else {
+            format!("{submitted}\n{answer}")
+        };
+    }
+    if result.argument.is_some() {
+        let variable = result.variable.as_deref().unwrap_or("x");
+        format!(
+            "{}({}) = {expression}\n{answer}",
+            crate::formula_display::identifier(named),
+            crate::formula_display::identifier(variable)
+        )
+    } else {
+        answer
+    }
+}
+
+pub(crate) fn named_constant(value: &NamedConstant, tex: bool) -> String {
+    let NamedConstant::Pi(coefficient) = value else {
+        return if tex { r"\mathrm{e}" } else { "e" }.into();
+    };
+    let (sign, magnitude) = coefficient
+        .numerator
+        .strip_prefix('-')
+        .map_or(("", coefficient.numerator.as_str()), |value| ("-", value));
+    let pi = if tex { r"\pi" } else { "π" };
+    let numerator = if magnitude == "1" {
+        pi.into()
+    } else {
+        format!("{magnitude}{pi}")
+    };
+    let denominator = &coefficient.denominator;
+    if denominator == "1" {
+        format!("{sign}{numerator}")
+    } else if tex {
+        format!(r"{sign}\frac{{{numerator}}}{{{denominator}}}")
+    } else {
+        format!("{sign}{numerator}/{denominator}")
+    }
+}
+
+fn approximation(value: f64) -> String {
+    if value != 0.0 && (value.abs() < 1e-6 || value.abs() >= 1e12) {
+        let scientific = format!("{value:.10e}");
+        let (coefficient, exponent) = scientific.split_once('e').unwrap();
+        format!(
+            r"{} \times 10^{{{exponent}}}",
+            coefficient.trim_end_matches('0').trim_end_matches('.')
+        )
+    } else {
+        format!("{value:.12}")
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_owned()
+    }
+}
+
+pub(crate) fn scientific_expr(expr: &ScientificExpr, tex: bool) -> String {
+    use ScientificExpr::*;
+    let inner = |expr| scientific_expr(expr, tex);
+    let binary = |a, op, b| format!("({} {op} {})", inner(a), inner(b));
+    let apply = |name, a| format!("{}{name}({})", if tex { r"\" } else { "" }, inner(a));
+    match expr {
+        Integer(n) => n.to_string(),
+        Variable(name) if tex => crate::formula_display::identifier(name),
+        Variable(name) => name.clone(),
+        Pi => if tex { r"\pi" } else { "π" }.into(),
+        E => if tex { r"\mathrm{e}" } else { "e" }.into(),
+        Neg(a) => format!("-({})", inner(a)),
+        Add(a, b) => binary(a, "+", b),
+        Sub(a, b) => binary(a, "-", b),
+        Mul(a, b) => binary(a, if tex { r"\cdot" } else { "·" }, b),
+        Div(a, b) if tex => format!(r"\frac{{{}}}{{{}}}", inner(a), inner(b)),
+        Div(a, b) => binary(a, "/", b),
+        Pow(a, b) if tex => format!("({})^{{{}}}", inner(a), inner(b)),
+        Pow(a, b) => binary(a, "^", b),
+        Sqrt(a) if tex => format!(r"\sqrt{{{}}}", inner(a)),
+        Sqrt(a) => format!("√({})", inner(a)),
+        Sin(a) => apply("sin", a),
+        Cos(a) => apply("cos", a),
+        Tan(a) => apply("tan", a),
     }
 }
 

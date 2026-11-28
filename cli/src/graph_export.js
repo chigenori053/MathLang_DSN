@@ -34,13 +34,54 @@
     document.getElementById("point-title").textContent = graph.points[0].kind;
     for (const point of graph.points) {
       const item = document.createElement("li");
-      item.textContent = graph.axes.map((axis, i) => axis + " = " + point.exact[i]).join("、");
+      item.textContent = graph.axes.map((axis, i) =>
+        axis + (point.exact[i].startsWith("≈") ? " " : " = ") + point.exact[i]).join("、");
       document.getElementById("points").append(item);
     }
   }
 
   function valueAt(coefficients, x) {
     return coefficients.reduceRight((value, coefficient) => value * x + coefficient, 0);
+  }
+
+  function scientificValue(node, x, barriers) {
+    const {op, args} = node;
+    const child = part => scientificValue(part, x, barriers);
+    switch (op) {
+      case "integer": return args;
+      case "variable": return x;
+      case "pi": return Math.PI;
+      case "e": return Math.E;
+      case "neg": return -child(args);
+      case "add": return child(args[0]) + child(args[1]);
+      case "sub": return child(args[0]) - child(args[1]);
+      case "mul": return child(args[0]) * child(args[1]);
+      case "div": {
+        const numerator = child(args[0]);
+        const denominator = child(args[1]);
+        barriers.push(denominator);
+        return numerator / denominator;
+      }
+      case "pow": return child(args[0]) ** child(args[1]);
+      case "sqrt": return Math.sqrt(child(args));
+      case "sin": return Math.sin(child(args));
+      case "cos": return Math.cos(child(args));
+      case "tan": {
+        const angle = child(args);
+        const cosine = Math.cos(angle);
+        barriers.push(cosine);
+        return Math.tan(angle);
+      }
+      default: return NaN;
+    }
+  }
+
+  function curveSample(series, x) {
+    const barriers = [];
+    const value = series.kind === "scientific"
+      ? scientificValue(series.expression, x, barriers)
+      : valueAt(series.coefficients, x);
+    return {value, barriers};
   }
 
   function range(values) {
@@ -61,10 +102,15 @@
     }
     const x = range(xs);
     for (const series of graph.series) {
-      if (series.kind !== "polynomial") continue;
+      if (series.kind === "line") continue;
+      const samples = [];
       for (let i = 0; i <= 64; i++) {
-        ys.push(valueAt(series.coefficients, x[0] + (x[1] - x[0]) * i / 64));
+        const sample = curveSample(series, x[0] + (x[1] - x[0]) * i / 64).value;
+        if (Number.isFinite(sample)) samples.push(sample);
       }
+      if (series.kind === "scientific") samples.sort((a, b) => a - b);
+      const trim = series.kind === "scientific" ? Math.floor(samples.length * 0.05) : 0;
+      ys.push(...samples.slice(trim, samples.length - trim));
     }
     return [x, range(ys)];
   }
@@ -154,11 +200,20 @@
       } else {
         ctx.beginPath();
         const steps = Math.ceil(right - left);
+        let previous;
         for (let i = 0; i <= steps; i++) {
           const sample = x[0] + (x[1] - x[0]) * i / steps;
-          const pos = [X(sample), Y(valueAt(series.coefficients, sample))];
-          if (i === 0) ctx.moveTo(...pos);
+          const current = curveSample(series, sample);
+          if (!Number.isFinite(current.value) || current.barriers.some(v => v === 0 || !Number.isFinite(v))) {
+            previous = undefined;
+            continue;
+          }
+          const pos = [X(sample), Y(current.value)];
+          const split = !previous || current.barriers.some((v, index) =>
+            Math.sign(v) !== Math.sign(previous.barriers[index]));
+          if (split) ctx.moveTo(...pos);
           else ctx.lineTo(...pos);
+          previous = current;
         }
         ctx.stroke();
       }

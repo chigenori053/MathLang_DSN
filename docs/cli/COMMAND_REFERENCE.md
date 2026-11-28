@@ -71,6 +71,20 @@ cargo run --manifest-path cli/Cargo.toml --locked -- serve
 
 ループバック通信が可能な環境では、`cargo test --manifest-path cli/Cargo.toml --locked --test workbench -- --ignored` で HTTP 結合テストを実行できる。
 
+## 三角関数と数学定数
+
+```sh
+mathlang algebra 'sin(π/6)=1/2' --format json
+mathlang algebra '\cos(\frac{\pi}{4})'
+mathlang algebra 'e^{2}'
+mathlang algebra 'f(x)=\sin(x); f(\frac{\pi}{6})' --format graph --output sine.html
+mathlang algebra 'tan(x)' --format graph --output tangent.html
+```
+
+- 三角関数は `sin(...)`、`cos(...)`、`tan(...)` または `\sin(...)`、`\cos(...)`、`\tan(...)` で入力する。角度はラジアン。円周率は `π`、`pi`、`\pi`、自然対数の底は `e`、`ℯ`、`\mathrm{e}` で入力できる。`e^{2} \mid e=2` や多項式の仮引数などで名前を明示的に束縛した場合は変数として扱う。
+- 厳密評価は `0`、`π/6`、`π/4`、`π/3`、`π/2` と周期・対称性で結び付く角を、有理数と平方根の有限和に変換する。`tan` の極に当たることが厳密に分かる角度は未定義として扱う。対応する厳密値が得られない数値式には `\approx` を付け、近似値だけでは等式の真偽を確定しない。JSON では `verification.status` と、確定した場合の `relation_holds` を確認できる。
+- ワークベンチの「関数・三角関数・微積分」では自由変数1個のグラフを描画し、評価を指定した場合は計算済みの点を示す。「数値式の計算・比較」では閉じた式や等式を評価する。`compute --input-notation dsn` で同じ数値式をファイルから読める。三角関数を含む方程式の解法や、三角関数の微積分は対象外。
+
 ## ブラウザでグラフを表示する
 
 `--format graph` で座標グラフを含む HTML を生成する。保存したファイルを JavaScript が有効なブラウザで開くと、ネット接続なしでグラフを表示・拡大・縮小できる。

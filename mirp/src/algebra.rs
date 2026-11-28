@@ -1,5 +1,6 @@
 //! DSN algebra adapters for the bounded ReasonScript arithmetic.
 mod calculus;
+pub mod scientific;
 use crate::exact::ExactRational;
 use crate::intent::AlgebraExpression as Expr;
 use crate::pif::parser::parse_expression;
@@ -20,6 +21,9 @@ type Bindings = BTreeMap<String, Q>;
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum AlgebraAnswer {
+    Scientific {
+        result: scientific::Scientific,
+    },
     Polynomial {
         variable: Option<String>,
         coefficients: [ExactRational; 6],
@@ -67,6 +71,9 @@ pub fn calculate(source: &str) -> Result<AlgebraResult, String> {
     let source = source.trim();
     if let Some(result) = calculus::calculate(source) {
         return result;
+    }
+    if !source.starts_with(CASES_START) && scientific::uses_scientific(source) {
+        return scientific::calculate(source);
     }
     let (answer, trace, method) = if let Some(body) = source.strip_prefix(CASES_START) {
         let end = body

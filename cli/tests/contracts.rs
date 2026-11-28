@@ -937,6 +937,109 @@ fn graph_export_saves_offline_html_and_reports_unsupported_results() {
 }
 
 #[test]
+fn dsn_scientific_exact_values_and_undefined_tangents() {
+    for (expression, output) in [
+        ("sin(π/6)", r"= \frac{1}{2}"),
+        (r"\cos(\frac{\pi}{4})", r"= \frac{1}{2} \cdot \sqrt{2}"),
+        (r"\tan(-\frac{\pi}{6})", r"= -\frac{1}{3} \cdot \sqrt{3}"),
+        ("sin(13*pi/6)", r"= \frac{1}{2}"),
+        ("cos(0)", "= 1"),
+        ("e^{0}", "= 1"),
+    ] {
+        let result = run(&["algebra", "--", expression], 0);
+        assert_eq!(
+            result["result"]["verification"]["status"], "VERIFIED",
+            "{expression}"
+        );
+        assert!(
+            result["result"]["dsn_notation"]
+                .as_str()
+                .unwrap()
+                .ends_with(output),
+            "{result}"
+        );
+    }
+    for expression in [
+        "tan(π/2)",
+        r"\tan(3\pi/2+0)",
+        r"f(t)=\tan(t); f(\frac{\pi}{2})",
+    ] {
+        let result = run(&["algebra", expression], 4);
+        assert!(result["result"]["diagnostic"]
+            .as_str()
+            .unwrap()
+            .contains("undefined"));
+    }
+    for (expression, value) in [
+        ("sin(1)", 1.0_f64.sin()),
+        ("e", std::f64::consts::E),
+        (r"\pi", std::f64::consts::PI),
+    ] {
+        let result = run(&["algebra", expression], 0);
+        let data = &result["result"];
+        assert_eq!(data["verification"]["status"], "APPROXIMATE");
+        assert!(data["dsn_notation"].as_str().unwrap().contains(r"\approx"));
+        assert!(
+            (data["answer"]["result"]["value"]["approximate"]
+                .as_f64()
+                .unwrap()
+                - value)
+                .abs()
+                < 1e-14
+        );
+    }
+    let variable = run(&["algebra", r"e^{2} \mid e=2"], 0);
+    assert_eq!(variable["result"]["dsn_notation"], "4");
+}
+
+#[test]
+fn dsn_scientific_comparisons_and_graphs_use_exact_markers() {
+    let folder = temp();
+    let input = folder.join("input.dsn");
+    for (expression, expected) in [
+        ("sin(π/6)=1/2", Some(true)),
+        ("sin(π/6)=1/3", Some(false)),
+        ("sin(1)=1/2", None),
+    ] {
+        fs::write(&input, expression).unwrap();
+        let result = run(
+            &[
+                "compute",
+                input.to_str().unwrap(),
+                "--input-notation",
+                "dsn",
+            ],
+            0,
+        );
+        assert_eq!(result["result"]["relation_holds"].as_bool(), expected);
+        if expected.is_none() {
+            assert_eq!(result["result"]["verification"]["status"], "UNKNOWN");
+        }
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_mathlang"))
+        .args(["algebra", "f(x)=sin(x); f(π/6)", "--format", "graph"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let html = String::from_utf8(output.stdout).unwrap();
+    let data = html
+        .split_once(r#"<script id="graph-data" type="application/json">"#)
+        .unwrap()
+        .1
+        .split_once("</script>")
+        .unwrap()
+        .0;
+    let data: Value = serde_json::from_str(data).unwrap();
+    assert_eq!(data["series"][0]["expression"]["op"], "sin");
+    assert_eq!(data["points"][0]["exact"], json!(["π/6", "1/2"]));
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
 fn rational_statistics_and_radical_operations_have_cli_evidence() {
     let fixtures = std::path::Path::new(mathlang_cli::ROOT).join("mirp/fixtures/calculation");
     for (file, id, kind) in [

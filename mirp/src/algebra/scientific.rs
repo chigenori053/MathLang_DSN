@@ -1,0 +1,651 @@
+use super::{call, invalid, name, syntax, AlgebraAnswer, AlgebraResult, Q};
+use crate::exact::{ExactExpression, ExactRational, RadicalTerm};
+use num_bigint::BigInt;
+use num_traits::{One, ToPrimitive, Zero};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::BTreeSet;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "op", content = "args", rename_all = "snake_case")]
+pub enum Expr {
+    Integer(i64),
+    Variable(String),
+    Pi,
+    E,
+    Neg(Box<Expr>),
+    Add(Box<Expr>, Box<Expr>),
+    Sub(Box<Expr>, Box<Expr>),
+    Mul(Box<Expr>, Box<Expr>),
+    Div(Box<Expr>, Box<Expr>),
+    Pow(Box<Expr>, Box<Expr>),
+    Sqrt(Box<Expr>),
+    Sin(Box<Expr>),
+    Cos(Box<Expr>),
+    Tan(Box<Expr>),
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Number {
+    pub approximate: f64,
+    pub exact: Option<ExactExpression>,
+    pub constant: Option<NamedConstant>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub enum NamedConstant {
+    Pi(ExactRational),
+    Euler,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Scientific {
+    pub expression: Expr,
+    pub variable: Option<String>,
+    pub name: Option<String>,
+    pub argument: Option<Number>,
+    pub value: Option<Number>,
+    pub claim: Option<Claim>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Claim {
+    pub right: Expr,
+    pub equal: Option<bool>,
+}
+
+pub fn uses_scientific(source: &str) -> bool {
+    let mut remaining = source;
+    while !remaining.is_empty() {
+        let n = remaining
+            .find(|c: char| c == '\\' || c == 'π' || c == 'ℯ' || c.is_ascii_alphabetic())
+            .unwrap_or(remaining.len());
+        remaining = &remaining[n..];
+        if remaining.starts_with(['π', 'ℯ'])
+            || [r"\pi", r"\mathrm{e}", r"\sin", r"\cos", r"\tan"]
+                .into_iter()
+                .any(|token| {
+                    remaining
+                        .strip_prefix(token)
+                        .is_some_and(|tail| !tail.starts_with(|c: char| c.is_ascii_alphabetic()))
+                })
+        {
+            return true;
+        }
+        if remaining.is_empty() {
+            break;
+        }
+        if remaining.starts_with('\\') {
+            remaining = &remaining[1..];
+        }
+        if remaining.is_empty() {
+            break;
+        }
+        let len = remaining
+            .bytes()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == b'_')
+            .count();
+        if len == 0 {
+            remaining = &remaining[remaining.chars().next().unwrap().len_utf8()..];
+            continue;
+        }
+        let (word, tail) = remaining.split_at(len);
+        if matches!(word, "sin" | "cos" | "tan") && tail.trim_start().starts_with(['(', '{']) {
+            return true;
+        }
+        if matches!(word, "e" | "pi") && !explicit_variable(source, word) {
+            return true;
+        }
+        remaining = tail;
+    }
+    false
+}
+
+fn explicit_variable(source: &str, symbol: &str) -> bool {
+    source.split_once(r"\mid").is_some_and(|(_, assignments)| {
+        assignments.split(',').any(|assignment| {
+            assignment
+                .split_once('=')
+                .is_some_and(|(left, _)| left.trim() == symbol)
+        })
+    }) || source
+        .split_once('=')
+        .is_some_and(|(signature, _)| call(signature).is_ok_and(|(_, arg)| arg.trim() == symbol))
+}
+
+fn lex(input: &str) -> Result<Vec<&str>, String> {
+    let mut source = input.trim();
+    let mut tokens = Vec::new();
+    while !source.is_empty() {
+        if tokens.len() == 128 {
+            return Err(invalid("scientific expression exceeds 128 tokens"));
+        }
+        let first = source.chars().next().unwrap();
+        let size = match first {
+            '\\' => {
+                if source.starts_with(r"\mathrm{e}") {
+                    r"\mathrm{e}".len()
+                } else {
+                    1 + source[1..]
+                        .bytes()
+                        .take_while(u8::is_ascii_alphabetic)
+                        .count()
+                }
+            }
+            '0'..='9' => source.bytes().take_while(u8::is_ascii_digit).count(),
+            'a'..='z' | 'A'..='Z' => source
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                .count(),
+            _ => first.len_utf8(),
+        };
+        let (token, tail) = source.split_at(size);
+        tokens.push(token);
+        source = tail.trim_start();
+    }
+    Ok(tokens)
+}
+
+struct Parser<'a> {
+    tokens: &'a [&'a str],
+    bound: Option<&'a str>,
+}
+impl Parser<'_> {
+    fn peek(&self) -> &str {
+        self.tokens.first().copied().unwrap_or("")
+    }
+    fn take(&mut self) -> Option<&str> {
+        let (token, rest) = self.tokens.split_first()?;
+        self.tokens = rest;
+        Some(*token)
+    }
+    fn group(&mut self) -> Result<Expr, String> {
+        let close = match self.take() {
+            Some("(") => ")",
+            Some("{") => "}",
+            _ => return Err(syntax("expected parenthesized or braced expression")),
+        };
+        let inner = self.expression(0)?;
+        if self.take() != Some(close) {
+            return Err(syntax("unclosed scientific expression group"));
+        }
+        Ok(inner)
+    }
+    fn expression(&mut self, min: u8) -> Result<Expr, String> {
+        let mut value = match self.peek() {
+            "(" | "{" => self.group()?,
+            "+" | "-" => {
+                let negative = self.take() == Some("-");
+                let item = self.expression(3)?;
+                if negative {
+                    Expr::Neg(Box::new(item))
+                } else {
+                    item
+                }
+            }
+            _ => {
+                let token = *self
+                    .tokens
+                    .first()
+                    .ok_or_else(|| syntax("expected expression"))?;
+                self.take();
+                match token {
+                    r"\frac" => Expr::Div(Box::new(self.group()?), Box::new(self.group()?)),
+                    r"\sqrt" => Expr::Sqrt(Box::new(self.group()?)),
+                    "sin" | r"\sin" => Expr::Sin(Box::new(self.group()?)),
+                    "cos" | r"\cos" => Expr::Cos(Box::new(self.group()?)),
+                    "tan" | r"\tan" => Expr::Tan(Box::new(self.group()?)),
+                    token if Some(token) == self.bound => Expr::Variable(token.into()),
+                    r"\pi" | "π" | "pi" => Expr::Pi,
+                    r"\mathrm{e}" | "ℯ" | "e" => Expr::E,
+                    token if token.starts_with(|c: char| c.is_ascii_digit()) => Expr::Integer(
+                        token
+                            .parse()
+                            .map_err(|_| invalid("integer literal exceeds i64"))?,
+                    ),
+                    token if token.starts_with(|c: char| c.is_ascii_alphabetic()) => {
+                        Expr::Variable(name(token)?)
+                    }
+                    _ => return Err(syntax(format!("unsupported scientific token {token}"))),
+                }
+            }
+        };
+        loop {
+            type Build = fn(Box<Expr>, Box<Expr>) -> Expr;
+            let (priority, right, op, implicit): (u8, u8, Build, bool) = match self.peek() {
+                "+" => (1, 2, Expr::Add, false),
+                "-" => (1, 2, Expr::Sub, false),
+                "*" | r"\cdot" => (2, 3, Expr::Mul, false),
+                "/" => (2, 3, Expr::Div, false),
+                "^" => (4, 4, Expr::Pow, false),
+                t if t.starts_with(|c: char| {
+                    c.is_ascii_alphabetic() || matches!(c, '(' | 'π' | 'ℯ' | '\\')
+                }) =>
+                {
+                    (2, 3, Expr::Mul, true)
+                }
+                _ => break,
+            };
+            if priority < min {
+                break;
+            }
+            if !implicit {
+                self.take();
+            }
+            value = op(Box::new(value), Box::new(self.expression(right)?));
+        }
+        Ok(value)
+    }
+}
+
+fn parse_expr(text: &str, bound: Option<&str>) -> Result<Expr, String> {
+    let tokens = lex(text)?;
+    let mut parser = Parser {
+        tokens: &tokens,
+        bound,
+    };
+    let expr = parser.expression(0)?;
+    if parser.tokens.is_empty() {
+        Ok(expr)
+    } else {
+        Err(syntax("trailing scientific expression tokens"))
+    }
+}
+
+impl Expr {
+    fn variables(&self, names: &mut BTreeSet<String>) {
+        use Expr::*;
+        match self {
+            Variable(n) => {
+                names.insert(n.clone());
+            }
+            Neg(a) | Sin(a) | Cos(a) | Tan(a) | Sqrt(a) => a.variables(names),
+            Add(a, b) | Sub(a, b) | Mul(a, b) | Div(a, b) | Pow(a, b) => {
+                a.variables(names);
+                b.variables(names);
+            }
+            _ => {}
+        }
+    }
+}
+
+#[derive(Clone)]
+enum Exact {
+    Algebraic(ExactExpression),
+    Pi(Q),
+    E,
+}
+
+fn term(q: Q, radicand: i64) -> ExactExpression {
+    ExactExpression {
+        terms: vec![RadicalTerm {
+            coefficient: ExactRational::from(&q),
+            radicand,
+        }],
+    }
+}
+fn rational(n: i64, d: i64) -> Exact {
+    Exact::Algebraic(term(Q::new(n.into(), d.into()), 1))
+}
+fn q(e: &Exact) -> Option<Q> {
+    let Exact::Algebraic(value) = e else {
+        return None;
+    };
+    match value.terms.as_slice() {
+        [] => Some(Q::zero()),
+        [t] if t.radicand == 1 => t.coefficient.canonical().ok(),
+        _ => None,
+    }
+}
+
+fn normalized(value: ExactExpression) -> Result<Exact, String> {
+    Ok(Exact::Algebraic(value.exact_normal_form()?))
+}
+
+fn scale(mut value: ExactExpression, scalar: &Q) -> Result<ExactExpression, String> {
+    for t in &mut value.terms {
+        t.coefficient = ExactRational::from(&(t.coefficient.canonical()? * scalar));
+    }
+    Ok(value)
+}
+
+fn sine(mut angle: Q) -> Option<ExactExpression> {
+    let period = angle.denom() * BigInt::from(2);
+    let reduced = (angle.numer() % &period + &period) % &period;
+    angle = Q::new(reduced, angle.denom().clone());
+    let sign = if angle >= Q::one() {
+        angle -= Q::one();
+        -1
+    } else {
+        1
+    };
+    if angle > Q::new(1.into(), 2.into()) {
+        angle = Q::one() - angle;
+    }
+    let (n, d, radicand) = match (angle.numer().to_i64()?, angle.denom().to_i64()?) {
+        (0, 1) => (0, 1, 1),
+        (1, 6) => (1, 2, 1),
+        (1, 4) => (1, 2, 2),
+        (1, 3) => (1, 2, 3),
+        (1, 2) => (1, 1, 1),
+        _ => return None,
+    };
+    Some(term(Q::new(BigInt::from(sign * n), d.into()), radicand))
+}
+
+fn divide(mut a: ExactExpression, b: ExactExpression) -> Result<Option<Exact>, String> {
+    let [t] = b.terms.as_slice() else {
+        return Ok(None);
+    };
+    let coefficient = t.coefficient.canonical()?;
+    if coefficient.is_zero() {
+        return Err(invalid("division by zero"));
+    }
+    if t.radicand != 1 {
+        a = a.multiply_terms(&term(Q::one(), t.radicand))?;
+    }
+    Ok(Some(normalized(scale(
+        a,
+        &(coefficient * BigInt::from(t.radicand)).recip(),
+    )?)?))
+}
+
+fn exact(expr: &Expr, argument: Option<&Exact>) -> Result<Option<Exact>, String> {
+    use Expr::*;
+    let value = match expr {
+        Integer(n) => rational(*n, 1),
+        Variable(_) => return Ok(argument.cloned()),
+        Pi => Exact::Pi(Q::one()),
+        E => Exact::E,
+        Neg(a) => match exact(a, argument)? {
+            Some(Exact::Pi(q)) => Exact::Pi(-q),
+            Some(Exact::Algebraic(a)) => normalized(scale(a, &-Q::one())?)?,
+            _ => return Ok(None),
+        },
+        Sin(a) | Cos(a) | Tan(a) => {
+            let angle = match exact(a, argument)? {
+                Some(Exact::Pi(q)) => q,
+                Some(a) if q(&a).is_some_and(|q| q.is_zero()) => Q::zero(),
+                _ => return Ok(None),
+            };
+            let cos_angle = &angle + Q::new(1.into(), 2.into());
+            if matches!(expr, Tan(_)) {
+                if let Some(cosine) = sine(cos_angle) {
+                    if cosine.terms[0].coefficient.numerator == "0" {
+                        return Err(invalid("tan is undefined at this angle"));
+                    }
+                    return match sine(angle) {
+                        Some(s) => divide(s, cosine),
+                        None => Ok(None),
+                    };
+                }
+                return Ok(None);
+            }
+            let target = if matches!(expr, Cos(_)) {
+                cos_angle
+            } else {
+                angle
+            };
+            return sine(target).map(|v| normalized(v)).transpose();
+        }
+        Sqrt(a) => {
+            let Some(n) = exact(a, argument)?.and_then(|v| q(&v)) else {
+                return Ok(None);
+            };
+            if n < Q::zero() {
+                return Err(invalid("square root requires a nonnegative value"));
+            }
+            let Some(r) = (n.numer() * n.denom())
+                .to_i64()
+                .filter(|r| *r <= 200_000_000)
+            else {
+                return Ok(None);
+            };
+            normalized(term(Q::new(BigInt::one(), n.denom().clone()), r))?
+        }
+        Add(a, b) | Sub(a, b) | Mul(a, b) | Div(a, b) | Pow(a, b) => {
+            let (a, b) = (exact(a, argument)?, exact(b, argument)?);
+            if matches!(expr, Div(..)) && b.as_ref().and_then(q).is_some_and(|q| q.is_zero()) {
+                return Err(invalid("division by zero"));
+            }
+            if matches!(expr, Pow(..)) && b.as_ref().and_then(q).is_some_and(|q| q.is_zero()) {
+                return Ok(Some(rational(1, 1)));
+            }
+            let (Some(a), Some(b)) = (a, b) else {
+                return Ok(None);
+            };
+            if matches!(expr, Add(..) | Sub(..)) && q(&b).is_some_and(|q| q.is_zero()) {
+                return Ok(Some(a));
+            }
+            if matches!(expr, Add(..)) && q(&a).is_some_and(|q| q.is_zero()) {
+                return Ok(Some(b));
+            }
+            match (expr, a, b) {
+                (Add(..), Exact::Pi(a), Exact::Pi(b)) => Exact::Pi(a + b),
+                (Sub(..), Exact::Pi(a), Exact::Pi(b)) => Exact::Pi(a - b),
+                (Div(..), Exact::Pi(a), Exact::Pi(b)) if !b.is_zero() => {
+                    normalized(term(a / b, 1))?
+                }
+                (Mul(..), Exact::Pi(p), a) | (Mul(..), a, Exact::Pi(p)) => {
+                    let Some(q) = q(&a) else { return Ok(None) };
+                    Exact::Pi(p * q)
+                }
+                (Div(..), Exact::Pi(p), a) => {
+                    let Some(q) = q(&a) else { return Ok(None) };
+                    Exact::Pi(p / q)
+                }
+                (Add(..) | Sub(..), Exact::Algebraic(mut a), Exact::Algebraic(b)) => {
+                    a.terms.extend(
+                        if matches!(expr, Sub(..)) {
+                            scale(b, &-Q::one())?
+                        } else {
+                            b
+                        }
+                        .terms,
+                    );
+                    normalized(a)?
+                }
+                (Mul(..), Exact::Algebraic(a), Exact::Algebraic(b)) => {
+                    normalized(a.multiply_terms(&b)?)?
+                }
+                (Div(..), Exact::Algebraic(a), Exact::Algebraic(b)) => return divide(a, b),
+                (Pow(..), Exact::Algebraic(a), b) => {
+                    let Some(n) = q(&b)
+                        .filter(|n| n.is_integer())
+                        .and_then(|n| n.to_integer().to_i32())
+                        .filter(|n| n.unsigned_abs() <= 16)
+                    else {
+                        return Ok(None);
+                    };
+                    let mut result = term(Q::one(), 1);
+                    for _ in 0..n.unsigned_abs() {
+                        let Exact::Algebraic(normal) = normalized(result.multiply_terms(&a)?)?
+                        else {
+                            unreachable!()
+                        };
+                        result = normal;
+                    }
+                    if n < 0 {
+                        return divide(term(Q::one(), 1), result);
+                    }
+                    Exact::Algebraic(result)
+                }
+                _ => return Ok(None),
+            }
+        }
+    };
+    if matches!(&value, Exact::Pi(q) if q.is_zero()) {
+        Ok(Some(rational(0, 1)))
+    } else {
+        Ok(Some(value))
+    }
+}
+
+fn approximate(expr: &Expr, argument: Option<f64>) -> Result<f64, String> {
+    use Expr::*;
+    let sub = |a| approximate(a, argument);
+    let value = match expr {
+        Integer(n) => *n as f64,
+        Pi => std::f64::consts::PI,
+        E => std::f64::consts::E,
+        Variable(_) => argument.ok_or_else(|| invalid("unbound scientific variable"))?,
+        Neg(a) => -sub(a)?,
+        Add(a, b) => sub(a)? + sub(b)?,
+        Sub(a, b) => sub(a)? - sub(b)?,
+        Mul(a, b) => sub(a)? * sub(b)?,
+        Div(a, b) => sub(a)? / sub(b)?,
+        Pow(a, b) => sub(a)?.powf(sub(b)?),
+        Sqrt(a) => sub(a)?.sqrt(),
+        Sin(a) => sub(a)?.sin(),
+        Cos(a) => sub(a)?.cos(),
+        Tan(a) => sub(a)?.tan(),
+    };
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(invalid(
+            "value is undefined or outside the finite real range",
+        ))
+    }
+}
+
+fn number(
+    expr: &Expr,
+    binding: Option<(&Number, Option<&Exact>)>,
+) -> Result<(Number, Option<Exact>), String> {
+    let exact = exact(expr, binding.and_then(|(_, e)| e))?;
+    let algebraic = if let Some(Exact::Algebraic(a)) = &exact {
+        Some(a.clone())
+    } else {
+        None
+    };
+    let approximate = if let Some(a) = &algebraic {
+        a.terms.iter().try_fold(0.0, |total, term| {
+            let coefficient = term
+                .coefficient
+                .canonical()?
+                .to_f64()
+                .ok_or_else(|| invalid("value exceeds numerical range"))?;
+            Ok::<_, String>(total + coefficient * (term.radicand as f64).sqrt())
+        })?
+    } else {
+        approximate(expr, binding.map(|(n, _)| n.approximate))?
+    };
+    if !approximate.is_finite() {
+        return Err(invalid("value exceeds numerical range"));
+    }
+    let constant = match &exact {
+        Some(Exact::Pi(q)) => Some(NamedConstant::Pi(ExactRational::from(q))),
+        Some(Exact::E) => Some(NamedConstant::Euler),
+        _ => None,
+    };
+    Ok((
+        Number {
+            approximate,
+            exact: algebraic,
+            constant,
+        },
+        exact,
+    ))
+}
+
+pub(super) fn calculate(source: &str) -> Result<AlgebraResult, String> {
+    let (definition, invocation) = source
+        .split_once(';')
+        .map_or((source, None), |(a, b)| (a, Some(b)));
+    let mut graph_name = None;
+    let mut variable = None;
+    let mut claim = None;
+    let mut argument = None;
+    let expression;
+    let mut value = None;
+    if let Some((left, right)) = definition.split_once('=') {
+        if let Some((f, parameter)) = call(left)
+            .ok()
+            .filter(|(f, _)| !matches!(f.as_str(), "sin" | "cos" | "tan"))
+        {
+            if let Ok(parameter) = name(parameter) {
+                graph_name = Some(f.clone());
+                variable = Some(parameter.clone());
+                expression = parse_expr(right, Some(&parameter))?;
+                if let Some(invocation) = invocation {
+                    let (called, text) = call(invocation)?;
+                    if called != f {
+                        return Err(invalid("function application must use the declared name"));
+                    }
+                    let (input, binding) = number(&parse_expr(text, None)?, None)?;
+                    value = Some(number(&expression, Some((&input, binding.as_ref())))?.0);
+                    argument = Some(input);
+                }
+            } else {
+                expression = comparison(left, right, &mut claim, &mut value)?;
+            }
+        } else {
+            expression = comparison(left, right, &mut claim, &mut value)?;
+        }
+    } else {
+        expression = parse_expr(definition, None)?;
+    }
+    if invocation.is_some() && argument.is_none() {
+        return Err(syntax("expected a function definition before ';'"));
+    }
+    let mut names = BTreeSet::new();
+    expression.variables(&mut names);
+    if let Some(variable) = &variable {
+        if names.iter().any(|n| n != variable) {
+            return Err(invalid("unbound variable in function definition"));
+        }
+    } else if claim.is_none() {
+        if names.len() > 1 {
+            return Err(invalid(
+                "scientific graphs require at most one free variable",
+            ));
+        }
+        variable = names.pop_first();
+        if variable.is_none() {
+            value = Some(number(&expression, None)?.0);
+        }
+    }
+    let status = match (&claim, &value) {
+        (Some(Claim { equal: None, .. }), _) => "UNKNOWN",
+        (Some(_), _) => "VERIFIED",
+        (_, Some(value)) if value.exact.is_some() => "VERIFIED",
+        (_, Some(_)) => "APPROXIMATE",
+        _ => "SYMBOLIC",
+    };
+    Ok(AlgebraResult {
+        answer: AlgebraAnswer::Scientific {
+            result: Scientific {
+                expression,
+                variable,
+                name: graph_name,
+                argument,
+                value,
+                claim,
+            },
+        },
+        verification: json!({"status":status,"method":"exact rational and special-angle rules, or binary64 evaluation"}),
+        trace: json!({"operation":"SCIENTIFIC"}),
+    })
+}
+
+fn comparison(
+    left: &str,
+    right: &str,
+    claim: &mut Option<Claim>,
+    value: &mut Option<Number>,
+) -> Result<Expr, String> {
+    let expr = parse_expr(left, None)?;
+    let right = parse_expr(right, None)?;
+    let (left, a) = number(&expr, None)?;
+    let (_, b) = number(&right, None)?;
+    let equal = match (a, b) {
+        (Some(Exact::Algebraic(a)), Some(Exact::Algebraic(b))) => Some(a.compare_values(&b)?.equal),
+        (Some(Exact::Pi(a)), Some(Exact::Pi(b))) => Some(a == b),
+        (Some(Exact::E), Some(Exact::E)) => Some(true),
+        _ => None,
+    };
+    *value = Some(left);
+    *claim = Some(Claim { right, equal });
+    Ok(expr)
+}

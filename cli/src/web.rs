@@ -218,6 +218,9 @@ fn calculate(input: Input, config: &Config) -> Result<Value> {
             result_data["result"]["status"].as_str(),
         ) {
             (Some("VERIFIED"), _) | (_, Some("COMPLETE")) => "検算済み",
+            (Some("APPROXIMATE"), _) => "近似値",
+            (Some("SYMBOLIC"), _) => "関数式",
+            (Some("UNKNOWN"), _) => "等式の厳密判定なし",
             (_, Some("PARTIAL")) => "一部の解を検算済み",
             _ => "解の判定は未確定",
         }

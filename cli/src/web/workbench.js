@@ -16,6 +16,7 @@
     function: ["algebra", String.raw`f(t)=\frac{t^{2}}{2}; f(\frac{3}{2})`],
     system: ["solve", String.raw`\begin{cases} 2u+v=3 \\ u-v=1 \end{cases}`],
     radical: ["exact", String.raw`\sqrt{72} + \frac{1}{2}`],
+    trig: ["algebra", String.raw`f(x)=\sin(x); f(\frac{\pi}{6})`],
   };
 
   function math(target, source) {

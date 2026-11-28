@@ -1,6 +1,9 @@
 use crate::{Error, Result};
 use mathlang_mirp::{
-    algebra::{AlgebraAnswer, SystemStatus},
+    algebra::{
+        scientific::{Expr, Number, Scientific},
+        AlgebraAnswer, SystemStatus,
+    },
     exact::ExactRational,
     native::{MathLangResult, QuadraticRoot, ReasoningStatus},
 };
@@ -27,6 +30,10 @@ enum Series {
         label: String,
         coefficients: [i64; 3],
     },
+    Scientific {
+        label: String,
+        expression: Expr,
+    },
 }
 
 #[derive(Serialize)]
@@ -46,7 +53,9 @@ pub(crate) fn preview(result: &Value) -> Result<(String, Vec<String>)> {
         .series
         .iter()
         .map(|series| match series {
-            Series::Polynomial { label, .. } | Series::Line { label, .. } => label.clone(),
+            Series::Polynomial { label, .. }
+            | Series::Line { label, .. }
+            | Series::Scientific { label, .. } => label.clone(),
         })
         .collect();
     Ok((render_graph(&graph, true)?, labels))
@@ -54,7 +63,9 @@ pub(crate) fn preview(result: &Value) -> Result<(String, Vec<String>)> {
 
 fn data(result: &Value) -> Result<Graph> {
     let graph = if result.get("answer").is_some() {
-        if result["verification"]["status"] != "VERIFIED" {
+        if result["verification"]["status"] != "VERIFIED"
+            && result["answer"]["kind"] != "SCIENTIFIC"
+        {
             return Err(Error::new(4, "graph requires a verified algebra result"));
         }
         let answer = serde_json::from_value(result["answer"].clone()).map_err(invalid_data)?;
@@ -199,6 +210,7 @@ fn exact_curve(
 
 fn algebra(answer: AlgebraAnswer, trace: &Value) -> Result<Graph> {
     match answer {
+        AlgebraAnswer::Scientific { result } => scientific(result),
         AlgebraAnswer::Polynomial {
             variable,
             coefficients,
@@ -285,6 +297,62 @@ fn algebra(answer: AlgebraAnswer, trace: &Value) -> Result<Graph> {
             4,
             "graph requires a polynomial, function, or system",
         )),
+    }
+}
+
+fn scientific(result: Scientific) -> Result<Graph> {
+    let variable = result
+        .variable
+        .ok_or_else(|| Error::new(4, "graph requires a variable"))?;
+    let name = result.name.unwrap_or_else(|| "f".into());
+    let mut points = Vec::new();
+    if let (Some(x), Some(y)) = (result.argument, result.value) {
+        points.push(Point {
+            kind: "関数値",
+            coordinates: [x.approximate, y.approximate],
+            exact: [scientific_label(&x), scientific_label(&y)],
+        });
+    }
+    let label = format!(
+        "{name}({variable}) = {}",
+        crate::notation::scientific_expr(&result.expression, false)
+    );
+    Ok(Graph {
+        title: "関数のグラフ",
+        axes: [variable, name],
+        series: vec![Series::Scientific {
+            label,
+            expression: result.expression,
+        }],
+        status: if points.is_empty() {
+            "ラジアンで描画"
+        } else {
+            "ラジアンで描画・関数値を点で表示"
+        },
+        points,
+    })
+}
+
+fn scientific_label(number: &Number) -> String {
+    let Some(expression) = &number.exact else {
+        if let Some(constant) = &number.constant {
+            return crate::notation::named_constant(constant, false);
+        }
+        return format!("≈ {}", number.approximate);
+    };
+    let mut label = String::new();
+    for term in &expression.terms {
+        let factor = if term.radicand == 1 {
+            String::new()
+        } else {
+            format!("√{}", term.radicand)
+        };
+        append_term(&mut label, &exact(&term.coefficient), factor);
+    }
+    if label.is_empty() {
+        "0".into()
+    } else {
+        label
     }
 }
 

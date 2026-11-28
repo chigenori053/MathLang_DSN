@@ -65,8 +65,8 @@
         <label for="mode">計算の種類</label>
         <select id="mode">
           <option value="solve">方程式を解く</option>
-          <option value="algebra">関数・多項式・微積分</option>
-          <option value="exact">分数・根号の簡約と比較</option>
+          <option value="algebra">関数・三角関数・微積分</option>
+          <option value="exact">数値式の計算・比較</option>
         </select>
         <label for="expression">数式</label>
         <textarea id="expression" maxlength="8192" required spellcheck="false" autocapitalize="off">\frac{x^{2}}{2}=1</textarea>
@@ -77,6 +77,7 @@
         <button type="button" data-example="function">関数</button>
         <button type="button" data-example="system">連立方程式</button>
         <button type="button" data-example="radical">根号</button>
+        <button type="button" data-example="trig">三角関数</button>
       </div>
     </section>
       <section class="card pad" id="steps-panel" aria-labelledby="steps-heading" hidden>

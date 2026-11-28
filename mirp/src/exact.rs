@@ -95,6 +95,11 @@ pub struct ExactExpression {
 }
 
 impl ExactExpression {
+    pub(crate) fn exact_normal_form(&self) -> Result<Self, String> {
+        expression(self)?;
+        Ok(as_expression(&independently_normalize(self)?))
+    }
+
     pub fn divide_by_constant(&mut self, divisor: &Self) -> Result<(), String> {
         expression(divisor)?;
         let mut normalized = independently_normalize(divisor)?;

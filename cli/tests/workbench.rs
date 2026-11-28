@@ -99,6 +99,15 @@ fn workbench_reuses_all_three_calculation_paths_and_checks_request_origin() {
     assert_eq!(exact["answer"], r"6 \cdot \sqrt{2}");
     assert!(exact["graph"].is_null());
 
+    let (code, trig) = post("algebra", "f(t)=sin(t); f(π/6)", origin);
+    assert_eq!(code, 200);
+    assert_eq!(trig["status"], "検算済み");
+    assert!(trig["answer"].as_str().unwrap().ends_with(r"= \frac{1}{2}"));
+    assert!(trig["graph"].as_str().unwrap().contains("\"exact\":[\"π/6\",\"1/2\"]"));
+    let (code, approximate) = post("exact", "e", origin);
+    assert_eq!(code, 200);
+    assert_eq!(approximate["status"], "近似値");
+
     let (code, invalid) = post("algebra", "x^{6}", origin);
     assert_eq!(code, 422);
     assert!(invalid["error"].as_str().unwrap().contains("exponent"));

@@ -1,6 +1,9 @@
 use crate::*;
-use mathlang_mirp::calculation::{CalculationAnswer, CalculationRequest};
 use mathlang_mirp::knowledge::{KnowledgeSpace, KnowledgeUnit};
+use mathlang_mirp::{
+    algebra::{scientific::uses_scientific, AlgebraAnswer},
+    calculation::{CalculationAnswer, CalculationRequest},
+};
 use mathlang_verification::{
     counterexample, dsn,
     evidence::{ModelRegistry, VerificationEvidence},
@@ -149,11 +152,19 @@ fn run_algebra(source: &str, math_output: bool, e: &mut Value) -> Result<()> {
     }
     let answer =
         serde_json::from_value(e["result"]["answer"].clone()).map_err(|e| Error::new(9, e))?;
+    if let AlgebraAnswer::Scientific { result } = &answer {
+        if let Some(equal) = result.claim.as_ref().and_then(|claim| claim.equal) {
+            e["result"]["relation_holds"] = json!(equal);
+        }
+    }
     e["result"]["dsn_notation"] = json!(notation::render_algebra(&answer, math_output));
     Ok(())
 }
 
 pub(crate) fn compute_dsn(source: &str, e: &mut Value) -> Result<()> {
+    if uses_scientific(source) {
+        return run_algebra(source, true, e);
+    }
     let (request, relation) = notation::parse_request(source)?;
     run_compute(request, relation, true, e)
 }
@@ -421,7 +432,7 @@ pub fn execute(cli: &Cli, config: &Config, format: Format, e: &mut Value) -> Res
                 InputNotation::Dsn => {
                     let bytes = fs::read(input).map_err(|e| Error::new(8, e))?;
                     let source = std::str::from_utf8(&bytes).map_err(|e| Error::new(2, e))?;
-                    notation::parse_request(source)?
+                    return compute_dsn(source, e);
                 }
             };
             run_compute(
