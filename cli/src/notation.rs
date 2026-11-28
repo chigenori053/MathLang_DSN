@@ -6,18 +6,30 @@ use mathlang_mirp::exact::{
 };
 use mathlang_mirp::native::{MathLangResult, QuadraticRoot};
 
-pub(crate) fn render_algebra(answer: &AlgebraAnswer) -> String {
+pub(crate) fn render_algebra(answer: &AlgebraAnswer, math_output: bool) -> String {
     use crate::calculation_display::rational;
+    let symbol = |name: &str| {
+        if !math_output || name.len() == 1 {
+            return name.to_owned();
+        }
+        let identifier = crate::formula_display::identifier;
+        if let Some((base, index)) = name.rsplit_once('_') {
+            if !index.is_empty() && index.bytes().all(|c| c.is_ascii_digit()) {
+                return format!("{}_{{{index}}}", identifier(base));
+            }
+        }
+        identifier(name)
+    };
     match answer {
         AlgebraAnswer::Polynomial {
             variable,
             coefficients,
-        } => render_algebra_polynomial(variable.as_deref().unwrap_or("x"), coefficients),
+        } => render_algebra_polynomial(&symbol(variable.as_deref().unwrap_or("x")), coefficients),
         AlgebraAnswer::Antiderivative {
             variable,
             coefficients,
         } => {
-            let text = render_algebra_polynomial(variable, coefficients);
+            let text = render_algebra_polynomial(&symbol(variable), coefficients);
             let constant = if variable == "C" { "C_0" } else { "C" };
             if text == "0" {
                 constant.into()
@@ -30,13 +42,24 @@ pub(crate) fn render_algebra(answer: &AlgebraAnswer) -> String {
             name,
             argument,
             value,
-        } => format!("{name}({}) = {}", rational(argument), rational(value)),
+        } => format!(
+            "{}({}) = {}",
+            symbol(name),
+            rational(argument),
+            rational(value)
+        ),
         AlgebraAnswer::LinearSystem {
             variables: [x, y],
             status,
             values,
         } => match (status, values) {
-            (_, Some([a, b])) => format!(r"{x} = {},\quad {y} = {}", rational(a), rational(b)),
+            (_, Some([a, b])) => format!(
+                r"{} = {},\quad {} = {}",
+                symbol(x),
+                rational(a),
+                symbol(y),
+                rational(b)
+            ),
             (SystemStatus::InfiniteSolutions, None) => r"\text{解は無限個}".into(),
             (_, None) => r"\varnothing".into(),
         },
@@ -478,7 +501,7 @@ pub(crate) fn render_solution(result: &MathLangResult) -> Result<String> {
         let multiplier = output["multiplier"]
             .as_str()
             .ok_or_else(|| Error::new(9, "missing denominator multiplier"))?;
-        equations.push(source.into());
+        equations.push(source.split_whitespace().collect::<Vec<_>>().join(" "));
         equations.push(format!(
             r"\text{{移項して両辺を }} {multiplier} \text{{ 倍}}"
         ));

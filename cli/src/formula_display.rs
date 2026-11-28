@@ -62,7 +62,7 @@ pub(crate) fn render(expr: &MathExpr) -> String {
     }
 }
 
-fn identifier(value: &str) -> String {
+pub(crate) fn identifier(value: &str) -> String {
     // MathIR identifiers may contain underscores; escape them as literal name characters.
     format!(
         r"\mathrm{{{}}}",

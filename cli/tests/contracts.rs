@@ -747,6 +747,91 @@ fn dsn_quantifiers_build_closed_typed_mathir_and_respect_scope() {
 }
 
 #[test]
+fn math_exports_format_computations_steps_and_goals() {
+    let bin = env!("CARGO_BIN_EXE_mathlang");
+    let render = |args: &[&str]| {
+        let output = Command::new(bin).args(args).output().unwrap();
+        assert!(output.status.success(), "{:#?}", output);
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let path = std::path::Path::new(mathlang_cli::ROOT).join("mirp/fixtures/calculation");
+    assert_eq!(
+        render(&[
+            "compute",
+            path.join("sqrt.json").to_str().unwrap(),
+            "--format",
+            "latex"
+        ]),
+        "6 \\cdot \\sqrt{2}\n"
+    );
+    assert_eq!(
+        render(&["algebra", "phase_a_b^{2}", "--format", "latex"]),
+        "\\mathrm{phase\\_a\\_b}^{2}\n"
+    );
+    let solve = render(&[
+        "solve",
+        "--input-notation",
+        "dsn",
+        "\\frac{x^{2}\n}{2}=1",
+        "--format",
+        "markdown",
+    ]);
+    assert!(solve.starts_with("$$\n\\begin{gathered}\n"));
+    assert!(solve.contains("\\frac{x^{2} }{2}=1 \\\\\n"));
+    assert!(solve.contains("x^{2} - 2 = 0 \\\\\n"));
+    assert!(solve.ends_with("x \\in \\{-\\sqrt{2}, \\sqrt{2}\\}\n\\end{gathered}\n$$\n"));
+
+    let directory = temp();
+    let goal = directory.join("goal.dsn");
+    fs::write(
+        &goal,
+        r"\forall x : \mathbb{Z}, \exists y : \mathbb{Z}, {x=y}",
+    )
+    .unwrap();
+    let displayed = render(&[
+        "proof",
+        "plan",
+        goal.to_str().unwrap(),
+        "--input-notation",
+        "dsn",
+        "--format",
+        "markdown",
+    ]);
+    assert!(displayed.starts_with("$$\n"));
+    assert!(displayed.contains(r"\forall \mathrm{x} : \mathbb{Z}"));
+    assert!(displayed.contains(r"\exists"));
+
+    let html = directory.join("matrix.html");
+    let matrix = path.join("quantum_density_matrix.json");
+    let args = [
+        "compute",
+        matrix.to_str().unwrap(),
+        "--format",
+        "html",
+        "--output",
+        html.to_str().unwrap(),
+    ];
+    let saved = render(&args);
+    assert_eq!(fs::read_to_string(&html).unwrap(), saved);
+    assert!(saved.starts_with("<!doctype html>"));
+    assert!(saved.contains(r"\begin{bmatrix}"));
+    assert!(saved.contains(" &amp; "));
+    assert!(saved.contains("target.textContent"));
+    assert!(saved.contains("trust: false"));
+    let collision = Command::new(bin).args(args).output().unwrap();
+    assert_eq!(collision.status.code(), Some(8));
+    assert!(collision.stdout.is_empty());
+    assert_eq!(fs::read_to_string(&html).unwrap(), saved);
+    let unsupported = Command::new(bin)
+        .args(["doctor", "--format", "latex"])
+        .output()
+        .unwrap();
+    assert_eq!(unsupported.status.code(), Some(4));
+    assert!(unsupported.stdout.is_empty());
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn rational_statistics_and_radical_operations_have_cli_evidence() {
     let fixtures = std::path::Path::new(mathlang_cli::ROOT).join("mirp/fixtures/calculation");
     for (file, id, kind) in [

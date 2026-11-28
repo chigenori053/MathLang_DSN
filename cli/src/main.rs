@@ -164,11 +164,18 @@ fn main() {
             .map(|c| c.cli.output_format)
             .unwrap_or(Format::Text)
     });
+    let mut math_output = None;
     let outcome = config.and_then(|config| {
         if cli.verbose {
             eprintln!("mathlang {command}: run_id={}", e["run_id"]);
         }
-        commands::execute(&cli, &config, &mut e)?;
+        commands::execute(&cli, &config, format, &mut e)?;
+        if format.math() {
+            let notation = e["result"]["dsn_notation"]
+                .as_str()
+                .ok_or_else(|| Error::new(9, "missing DSN math output"))?;
+            math_output = Some(export::render(format, notation)?);
+        }
         Ok(())
     });
     let mut code = match outcome {
@@ -180,7 +187,14 @@ fn main() {
         Command::Verify { .. } | Command::Pipeline { .. }
     ) {
         if let Some(p) = &cli.output {
-            if let Err(error) = save(p, &e) {
+            let saved = if format.math() {
+                math_output
+                    .as_ref()
+                    .map_or(Ok(()), |output| save_bytes(p, output.as_bytes()))
+            } else {
+                save(p, &e)
+            };
+            if let Err(error) = saved {
                 code = failure(&mut e, error, command);
             }
         }
@@ -190,9 +204,13 @@ fn main() {
     } else {
         None
     };
+    if format.math() && code != 0 {
+        eprintln!("{e}");
+        std::process::exit(code);
+    }
     let output = match format {
         Format::Json => e.to_string(),
-        Format::Text if cli.quiet && code == 0 => String::new(),
+        _ if cli.quiet && code == 0 => String::new(),
         Format::Text => notation.map_or_else(
             || {
                 serde_json::to_string_pretty(&e)
@@ -200,8 +218,16 @@ fn main() {
             },
             str::to_owned,
         ),
+        _ => math_output.unwrap_or_default(),
     };
-    if !output.is_empty() && writeln!(io::stdout().lock(), "{output}").is_err() {
+    let written = if format.math() {
+        io::stdout().lock().write_all(output.as_bytes())
+    } else if output.is_empty() {
+        Ok(())
+    } else {
+        writeln!(io::stdout().lock(), "{output}")
+    };
+    if written.is_err() {
         std::process::exit(8);
     }
     std::process::exit(code);

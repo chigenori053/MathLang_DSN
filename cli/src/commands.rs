@@ -132,7 +132,7 @@ fn resource_error(message: String) -> Error {
     Error::new(code, message)
 }
 
-fn run_algebra(source: &str, e: &mut Value) -> Result<()> {
+fn run_algebra(source: &str, math_output: bool, e: &mut Value) -> Result<()> {
     let mut child = Process::new(std::env::current_exe().map_err(|e| Error::new(5, e))?);
     child.arg("__algebra-worker");
     let output = crate::process::capture_with_input(
@@ -149,11 +149,31 @@ fn run_algebra(source: &str, e: &mut Value) -> Result<()> {
     }
     let answer =
         serde_json::from_value(e["result"]["answer"].clone()).map_err(|e| Error::new(9, e))?;
-    e["result"]["dsn_notation"] = json!(notation::render_algebra(&answer));
+    e["result"]["dsn_notation"] = json!(notation::render_algebra(&answer, math_output));
     Ok(())
 }
 
-pub fn execute(cli: &Cli, config: &Config, e: &mut Value) -> Result<()> {
+pub fn execute(cli: &Cli, config: &Config, format: Format, e: &mut Value) -> Result<()> {
+    if format.math()
+        && !matches!(
+            cli.command,
+            Command::Algebra { .. }
+                | Command::Compute { .. }
+                | Command::Solve {
+                    input_notation: SolveNotation::Dsn,
+                    ..
+                }
+                | Command::Proof {
+                    action: ProofAction::Plan { .. }
+                }
+                | Command::Verify { .. }
+        )
+    {
+        return Err(Error::new(
+            4,
+            "math export requires compute, algebra, DSN solve, proof plan, or verify",
+        ));
+    }
     match &cli.command {
         Command::Model { action } => {
             let (input, op) = match action {
@@ -182,6 +202,7 @@ pub fn execute(cli: &Cli, config: &Config, e: &mut Value) -> Result<()> {
             input,
             knowledge.as_deref(),
             *input_notation == InputNotation::Dsn,
+            format.math(),
         )?,
         Command::Proof { action } => {
             let (input, plan, knowledge, dsn_output, dsn_input) = match action {
@@ -218,17 +239,8 @@ pub fn execute(cli: &Cli, config: &Config, e: &mut Value) -> Result<()> {
                 e["result"]["lean_statement"] =
                     json!(lean::statement(&r.obligation, false).map_err(resource_error)?);
             }
-            if dsn_output {
-                let mut formulas: Vec<_> = r
-                    .obligation
-                    .context
-                    .assumptions
-                    .iter()
-                    .chain(r.obligation.assumptions.iter().map(|a| &a.proposition))
-                    .map(formula_display::render)
-                    .collect();
-                formulas.push(formula_display::render(&r.obligation.goal));
-                e["result"]["dsn_notation"] = json!(formulas.join("\n"));
+            if dsn_output || format.math() {
+                e["result"]["dsn_notation"] = json!(render_obligations([&r.obligation]));
             }
         }
         Command::Solve {
@@ -245,7 +257,7 @@ pub fn execute(cli: &Cli, config: &Config, e: &mut Value) -> Result<()> {
                         "solution-set and interval flags require a quadratic equation",
                     ));
                 }
-                return run_algebra(problem, e);
+                return run_algebra(problem, format.math(), e);
             }
             if !dsn && (check_solutions.is_some() || within.is_some()) {
                 return Err(Error::new(
@@ -321,7 +333,7 @@ pub fn execute(cli: &Cli, config: &Config, e: &mut Value) -> Result<()> {
                 e["result"]["dsn_notation"] = json!(text);
             }
         }
-        Command::Algebra { expression } => run_algebra(expression, e)?,
+        Command::Algebra { expression } => run_algebra(expression, format.math(), e)?,
         Command::Numerical { input } => {
             let request: mathlang_verification::numerical::Request = read(input)?;
             request.validate().map_err(|e| Error::new(4, e))?;
@@ -373,7 +385,7 @@ pub fn execute(cli: &Cli, config: &Config, e: &mut Value) -> Result<()> {
                     format!("calculation failed: {}", e["result"]["diagnostic"]),
                 ));
             }
-            if *dsn_output || *input_notation == InputNotation::Dsn {
+            if *dsn_output || *input_notation == InputNotation::Dsn || format.math() {
                 let answer = serde_json::from_value(e["result"]["answer"].clone())
                     .map_err(|e| Error::new(9, e))?;
                 if let (Some(relation), CalculationAnswer::ExactComparison { comparison }) =
@@ -580,6 +592,20 @@ fn compare_evidence(
     }
     Ok(json!({"left":refs(a,ap),"right":refs(b,bp)}))
 }
+fn render_obligations<'a>(obligations: impl IntoIterator<Item = &'a ProofObligation>) -> String {
+    obligations
+        .into_iter()
+        .flat_map(|o| {
+            o.assumptions
+                .iter()
+                .map(|a| &a.proposition)
+                .chain([&o.goal])
+        })
+        .map(formula_display::render)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn verify(
     cli: &Cli,
     config: &Config,
@@ -587,6 +613,7 @@ fn verify(
     input: &str,
     knowledge: Option<&Path>,
     dsn_input: bool,
+    math_output: bool,
 ) -> Result<()> {
     let (space, knowledge_source) = knowledge_space(knowledge)?;
     let fixture_set = !dsn_input && input == "usm";
@@ -676,6 +703,9 @@ fn verify(
         }
         save(&out.join("knowledge_plans.json"), &plans)?;
         e["result"] = json!({"proof_results":results,"repetitions":repeats});
+        if math_output {
+            e["result"]["dsn_notation"] = json!(render_obligations(&obligations));
+        }
         // A set retains individual statuses; never invent a model-wide formal verdict.
         if cases.len() == 1 {
             set_obligation(e, &cases[0].obligation);

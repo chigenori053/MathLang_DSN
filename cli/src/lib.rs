@@ -8,6 +8,7 @@ use std::{
 };
 mod calculation_display;
 pub mod commands;
+pub mod export;
 mod formula_display;
 mod formula_input;
 mod notation;
@@ -19,6 +20,14 @@ pub const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
 pub enum Format {
     Text,
     Json,
+    Latex,
+    Markdown,
+    Html,
+}
+impl Format {
+    pub fn math(self) -> bool {
+        matches!(self, Self::Latex | Self::Markdown | Self::Html)
+    }
 }
 #[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
 pub enum InputNotation {
@@ -384,9 +393,12 @@ pub fn safe_path(path: &Path) -> Result<()> {
     Ok(())
 }
 pub fn save(p: &Path, v: &impl Serialize) -> Result<()> {
-    safe_path(p)?;
     let bytes = serde_json::to_vec_pretty(v).map_err(|e| Error::new(9, e))?;
-    mathlang_verification::evidence::write_new(p, &bytes).map_err(|e| Error::new(8, e))
+    save_bytes(p, &bytes)
+}
+pub fn save_bytes(p: &Path, bytes: &[u8]) -> Result<()> {
+    safe_path(p)?;
+    mathlang_verification::evidence::write_new(p, bytes).map_err(|e| Error::new(8, e))
 }
 pub fn new_directory(p: &Path) -> Result<()> {
     safe_path(p)?;

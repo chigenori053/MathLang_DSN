@@ -1,6 +1,6 @@
 # コマンド参照
 
-共通: `--format text|json`、`--output PATH`、`--config PATH`、`--quiet`、`--verbose`、`--help`、`--version`。
+共通オプションは `--format text|json|latex|markdown|html`、`--output PATH`、`--config PATH`、`--quiet`、`--verbose`、`--help`、`--version`。
 `--version` はルートで指定する。引数エラーも `--format json` で共通Envelopeになる。help/versionは通常のCLIテキスト。
 
 | コマンド | 入力・処理 |
@@ -37,6 +37,26 @@ Evidenceの対象義務は近傍4階層の `proof_obligations.json` から照合
 `--registry` がなければ現在revisionの判定はnull。指定したRegistryで失効していれば終了7。
 standalone Knowledgeのrevision=1は初回importの意味で、履歴revisionを推測しない。
 impactは読み取り専用の現状分析。更新操作や仮想revisionの登録はしない。
+
+## LaTeX・Markdown・HTML への出力
+
+`compute`、`algebra`、`solve --input-notation dsn`、`proof plan`、`verify` で数式を出力できる。`compute` と `proof plan` では数式用の形式を選ぶと、`--dsn-output` を省略できる。`solve` の複数行の途中式と解は、一つの LaTeX 数式内で行分けする。
+
+| 形式 | 内容 |
+|---|---|
+| `--format latex` | 数式モード用の LaTeX 断片。複数行には amsmath の `gathered` を使う |
+| `--format markdown` | `$$` で囲った数式ブロック。数式対応の Markdown プレビューで表示できる |
+| `--format html` | ブラウザで開ける HTML 文書。KaTeX を CDN から読み込んで描画する。読み込みや描画に失敗した場合は LaTeX ソースを表示する |
+
+```sh
+mathlang solve --input-notation dsn '\frac{x^{2}}{2}=1' \
+  --format markdown --output solution.md
+mathlang compute mirp/fixtures/calculation/quantum_density_matrix.json \
+  --format html --output matrix.html
+mathlang proof plan goal.dsn --input-notation dsn --format latex
+```
+
+数式は標準出力に出る。`--output` を指定すると同じ内容を新規ファイルへ保存する。`verify` の `--output` は証拠ディレクトリを指定し、数式は標準出力から保存できる。数式出力に失敗すると診断を標準エラー出力に返す。`--quiet` は標準出力を抑制する。
 
 ## DSN 記法の二次方程式
 
