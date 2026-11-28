@@ -6,7 +6,10 @@ use std::{
     fs,
     path::{Component, Path, PathBuf},
 };
+mod calculation_display;
 pub mod commands;
+mod formula_display;
+mod notation;
 pub mod process;
 pub const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
 
@@ -15,6 +18,16 @@ pub const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
 pub enum Format {
     Text,
     Json,
+}
+#[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
+pub enum InputNotation {
+    Json,
+    Dsn,
+}
+#[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
+pub enum SolveNotation {
+    Text,
+    Dsn,
 }
 #[derive(Parser, Debug)]
 #[command(
@@ -68,10 +81,25 @@ pub enum Command {
     },
     Solve {
         problem: String,
+        /// Use 'dsn' for an equation in DSN notation.
+        #[arg(long, value_enum, default_value = "text")]
+        input_notation: SolveNotation,
+        /// Check a DSN solution set such as 'x \in \{1, 2\}'.
+        #[arg(long)]
+        check_solutions: Option<String>,
+        /// Display the roots in a DSN interval such as 'x \in [0, 1)'.
+        #[arg(long)]
+        within: Option<String>,
     },
-    /// Exact expressions, statistics, geometry, classical physics and finite quantum states from JSON.
+    /// Compute from a JSON request or normalize an exact expression in DSN notation.
     Compute {
         input: PathBuf,
+        /// Use 'dsn' for an exact sum of rational and square-root terms.
+        #[arg(long, value_enum, default_value = "json")]
+        input_notation: InputNotation,
+        /// Render the verified result of a JSON request in DSN notation.
+        #[arg(long)]
+        dsn_output: bool,
     },
     /// Verification-only binary64 density arithmetic; no inference or formal proof.
     Numerical {
@@ -114,6 +142,9 @@ pub enum ProofAction {
         /// legacy catalogue; e.g. mirp/knowledge/usm_math_v0_1_1/catalogue/all_with_legacy.json.
         #[arg(long)]
         knowledge: Option<PathBuf>,
+        /// Display the typed goal and assumptions in DSN notation.
+        #[arg(long)]
+        dsn_output: bool,
     },
     Counterexample {
         input: PathBuf,

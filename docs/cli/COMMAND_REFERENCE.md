@@ -12,6 +12,7 @@
 | `verify usm` | 既存usm + auxiliaryの9件を3回。全27結果を保持 |
 | `pipeline INPUT [--knowledge CATALOGUE] [--lean-isolation auto\|sealed\|linux-unsealed\|skip]` | 2段階の検証経路。INPUTは要求JSON、そのディレクトリ、または `usm`。段階1（DSN経路）で全件を判定し、計算可能な件だけを段階2（Lean）へ渡す。詳細は下記 |
 | `proof plan FILE [--knowledge CATALOGUE]` | 同じ義務入力。既定はlegacy Knowledge。`--knowledge` はKnowledgeUnit配列または単体で、legacyを置き換える（両方必要なら累積版 `all_with_legacy.json`）。既存dsn::plan、上限1000ノード |
+| `proof plan FILE --dsn-output` | 型検査済みの前提と目標をDSN記法で表示する。証明探索の結果はJSONで確認できる |
 | `proof counterexample FILE` | 既存有限探索、予算1000。候補と元の義務を保持。formal_status=UNKNOWN |
 | `knowledge inspect FILE` | KnowledgeUnit単体または配列。既存KnowledgeSpaceで依存・循環を検査。各unitの `formal_retrieval` と、結論形式別の件数 `summary.conclusion_formats` を表示 |
 | `knowledge impact FILE --revision N` | ModelRegistryの既存履歴revisionを選択し、各モデルの依存と現在失効している義務を表示 |
@@ -20,7 +21,10 @@
 | `evidence show DIR` | IDを名前とする既存Evidenceディレクトリ。整合性検査後に生情報を表示 |
 | `evidence validate DIR` | 同じ読み取り専用検査。任意 `--obligation FILE`、`--registry FILE` |
 | `solve TEXT` | 既存MIRP native solver/ReasonScript。結果・計画・SemanticStateを返す |
+| `solve --input-notation dsn EQUATION` | DSN 数式記法の二次方程式を同じソルバーで解き、解と途中式を表示する。[二次方程式の記法](#dsn-記法の二次方程式) |
 | `compute FILE` | 平方根式の簡約・等値・大小比較、記述統計・分散・共分散・重み正規化・離散期待値・座標平面の幾何計算と全交点・単位付き古典物理計算・有限次元量子計算をKnowledgeから実行し、独立検算・説明・SemanticStateを返す。[入力と契約](EXACT_CALCULATIONS.md) |
+| `compute FILE --input-notation dsn` | 分数と平方根の有限和を簡約・検算し、同じ記法で表示する。[DSN 数式記法](EXACT_CALCULATIONS.md#dsn-数式記法) |
+| `compute FILE --dsn-output` | JSON入力の計算結果をDSN記法で表示する。統計、座標・ベクトル、物理量、行列・ブラケットを含む |
 | `doctor` | 固定版、ReasonScript、Lean、Mathlib全package revision/cache、offline Cargo、sandbox、必要ファイル、設定を検査 |
 
 モデル・義務の入力形式は既存契約を維持する。未知のfieldは終了2、未知の型/演算enumは終了4。
@@ -30,6 +34,56 @@ Evidenceの対象義務は近傍4階層の `proof_obligations.json` から照合
 `--registry` がなければ現在revisionの判定はnull。指定したRegistryで失効していれば終了7。
 standalone Knowledgeのrevision=1は初回importの意味で、履歴revisionを推測しない。
 impactは読み取り専用の現状分析。更新操作や仮想revisionの登録はしない。
+
+## DSN 記法の二次方程式
+
+```sh
+mathlang solve --input-notation dsn 'x^{2} - 5x + 6 = 0' --format text
+```
+
+```text
+x^{2} - 5 \cdot x + 6 = 0
+(x - 2) \cdot (x - 3) = 0
+x \in \{2, 3\}
+```
+
+入力は `=` で区切った一変数 `x` の二次方程式。整数、`+`、`-`、丸括弧、`\cdot`、`^{2}`、`\frac{式}{非零の有理定数}` を使う。`5x` のように整数係数を `x` の直前に置くこともできる。累乗は単項の符号より先に適用されるため、`-x^{2} + 4 = 0` の解は `\{-2, 2\}`、`(-x)^{2} + 4 = 0` の実数解集合は `\varnothing` になる。
+
+`-` で始まる式は `mathlang solve --input-notation dsn -- '-x^{2} + 4 = 0'` のように、オプションの終端を示す `--` の後に渡す。
+
+途中式には認識された標準形と、検算済みの因数分解、または解の公式を使った場合の判別式を表示する。無理数解や非整数の有理数解では、解の公式への代入と簡約済みの厳密な解も表示する。
+
+```text
+x^{2} - 2 = 0
+D = (0)^{2} - 4 \cdot (1) \cdot (-2) = 8
+x = \frac{-b \pm \sqrt{D}}{2 \cdot a} = \frac{0 \pm \sqrt{8}}{2}
+x \in \{-\sqrt{2}, \sqrt{2}\}
+```
+
+厳密解には既存の解の公式の上限（各整数係数の絶対値10,000、非負の判別式200,000,000）が適用される。`--format json` では整形済みの式を `result.dsn_notation`、ソルバーの判定とトレースを `result.result` で確認できる。非整数解を含む集合は `result.result.exact_answer` に格納され、各根は `(numerator + radical_coefficient \cdot \sqrt{radicand}) / denominator` を表す。
+
+分数を含む式は、有理数の係数で移項し、係数の分母の最小公倍数を掛けて整数係数にする。上記のソルバー上限は変換後の係数に適用される。入力の各辺は最大512トークンで、有理数の途中計算は分子・分母各4096ビットまで。
+
+```sh
+mathlang solve --input-notation dsn '\frac{x^{2}}{2}-1=0'
+mathlang solve --input-notation dsn '\frac{x^{2}}{2}-1=0' \
+  --check-solutions 'x \in \{-\sqrt{2}, \sqrt{2}\}' \
+  --within 'x \in [0, 2)'
+```
+
+`--check-solutions` は提出した解集合をソルバーが検算した全解と照合する。根の順序、重複、同じ値を表す簡約前の式を許容する。`--within` は全解から指定区間に属する解を厳密比較で抽出する。丸括弧の端点は含まず、角括弧の端点は含む。JSONでは照合結果が `result.solution_check.matches`、区間内の解が `result.interval_solutions` に入る。
+
+## DSN 数式記法の実行計画
+
+| 段階 | 実装 | 検証条件 |
+|---|---|---|
+| 1 | 有理係数の二次方程式と、分数・根号を含む数値式の入れ子 | 分母を払った式と厳密解が一致する。ゼロ除算と非定数の分母は入力エラーになる |
+| 2 | 数値の等値・大小、解集合の再入力、解の区間抽出 | 真偽、解の漏れ、開端点・閉端点、出力を再入力した際の厳密値を検査する |
+| 3 | 既存の統計・幾何・物理・量子の計算結果、および型付きの証明目標の表示 | 既存の検算結果を保持し、座標・単位・行列・論理式の出力を検査する |
+| 4 | 多変数・高次式・関数・連立方程式のDSN入力 | 変数・関数の宣言、式の優先順位、定義域を仕様化し、対応する実行器に接続する |
+| 5 | 総和・微積分・量化式のDSN入力 | 束縛変数の範囲を定める。まず既存の有理係数多項式の微積分とMathIRの量化式を対象にする |
+
+段階1〜3を実装済み。段階4〜5は、MathIRからの関数・論理式の表示を先行し、DSN入力と計算の拡張が残っている。
 
 ## pipeline：DSN経路 → Lean
 

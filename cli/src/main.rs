@@ -59,11 +59,19 @@ fn main() {
         println!("{value}");
         std::process::exit(code);
     }
-    if args.get(1).is_some_and(|s| s == "__solve-worker") {
+    if matches!(
+        args.get(1).map(String::as_str),
+        Some("__solve-worker" | "__solve-dsn-worker")
+    ) {
         if args.len() != 3 {
             std::process::exit(2);
         }
-        let (value, code) = match mathlang_mirp::native::solve_problem(&args[2]) {
+        let solve = if args[1] == "__solve-dsn-worker" {
+            mathlang_mirp::native::solve_dsn_equation
+        } else {
+            mathlang_mirp::native::solve_problem
+        };
+        let (value, code) = match solve(&args[2]) {
             Ok((result, state, plan)) => {
                 let code = if result.status == mathlang_mirp::native::ReasoningStatus::Unsupported {
                     4
@@ -77,7 +85,9 @@ fn main() {
             }
             Err(message) => (
                 json!({"diagnostic":message}),
-                if message.contains("ReasonScript") || message.contains("reason") {
+                if message == "EXACT_ROOT_VERIFICATION_FAILED" {
+                    9
+                } else if message.contains("ReasonScript") || message.contains("reason") {
                     5
                 } else {
                     4
@@ -153,16 +163,21 @@ fn main() {
             }
         }
     }
+    let notation = if code == 0 {
+        e["result"]["dsn_notation"].as_str()
+    } else {
+        None
+    };
     let output = match format {
         Format::Json => e.to_string(),
-        Format::Text => {
-            if cli.quiet && code == 0 {
-                String::new()
-            } else {
+        Format::Text if cli.quiet && code == 0 => String::new(),
+        Format::Text => notation.map_or_else(
+            || {
                 serde_json::to_string_pretty(&e)
                     .unwrap_or_else(|_| json!({"error":"serialization failure"}).to_string())
-            }
-        }
+            },
+            str::to_owned,
+        ),
     };
     if !output.is_empty() && writeln!(io::stdout().lock(), "{output}").is_err() {
         std::process::exit(8);

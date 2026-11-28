@@ -94,6 +94,75 @@ pub struct ExactExpression {
     pub terms: Vec<RadicalTerm>,
 }
 
+impl ExactExpression {
+    pub fn divide_by_constant(&mut self, divisor: &Self) -> Result<(), String> {
+        expression(divisor)?;
+        let mut normalized = independently_normalize(divisor)?;
+        let denominator = normalized.remove(&1).unwrap_or_default();
+        if !normalized.is_empty() {
+            return Err(invalid("fraction denominator must be a rational constant"));
+        }
+        if denominator.is_zero() {
+            return Err(invalid("fraction denominator must be nonzero"));
+        }
+        for term in &mut self.terms {
+            let quotient = term.coefficient.read(INPUT_DIGITS)? / &denominator;
+            term.coefficient = ExactRational::from(&quotient);
+        }
+        Ok(())
+    }
+
+    pub fn multiply_terms(&self, rhs: &Self) -> Result<Self, String> {
+        if self.terms.len().saturating_mul(rhs.terms.len()) > 32 {
+            return Err(invalid("at most 32 radical terms per expression"));
+        }
+        let mut terms = Vec::new();
+        for a in &self.terms {
+            for b in &rhs.terms {
+                let radicand = a
+                    .radicand
+                    .checked_mul(b.radicand)
+                    .filter(|r| (0..=200_000_000).contains(r))
+                    .ok_or_else(|| invalid("real radicand must be in 0..=200000000"))?;
+                let coefficient =
+                    a.coefficient.read(INPUT_DIGITS)? * b.coefficient.read(INPUT_DIGITS)?;
+                terms.push(RadicalTerm {
+                    coefficient: ExactRational::from(&coefficient),
+                    radicand,
+                });
+            }
+        }
+        Ok(Self { terms })
+    }
+
+    pub fn compare_values(&self, rhs: &Self) -> Result<ExactComparison, String> {
+        expression(self)?;
+        expression(rhs)?;
+        compare(
+            independently_normalize(self)?,
+            independently_normalize(rhs)?,
+        )
+    }
+}
+
+pub fn equal_expression_sets(
+    left: &[ExactExpression],
+    right: &[ExactExpression],
+) -> Result<bool, String> {
+    let normalize = |values: &[ExactExpression]| -> Result<Vec<Terms>, String> {
+        values
+            .iter()
+            .map(|value| {
+                expression(value)?;
+                independently_normalize(value)
+            })
+            .collect()
+    };
+    let a = normalize(left)?;
+    let b = normalize(right)?;
+    Ok(a.iter().all(|v| b.contains(v)) && b.iter().all(|v| a.contains(v)))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ExactOrdering {

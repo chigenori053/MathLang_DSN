@@ -1,6 +1,6 @@
 # 厳密式・統計・座標平面のKnowledge実行
 
-リポジトリrootでビルドしたCLIから、構造化JSONを入力する。
+リポジトリrootでビルドしたCLIに構造化JSONを渡す。平方根式の簡約には [DSN 数式記法](#dsn-数式記法) も使える。
 
 ```sh
 cargo run --manifest-path cli/Cargo.toml --offline -- compute mirp/fixtures/calculation/sqrt.json --format json
@@ -54,12 +54,27 @@ cargo run --manifest-path cli/Cargo.toml --offline -- compute mirp/fixtures/calc
 | 8 | `QUANTUM_EFFECT_SCORE` | 基底・純粋/混合状態・効果演算子0⪯E⪯I | Tr(Eρ)・EとI−EのPSD証明書 |
 | 8 | `QUANTUM_CHARPOLY` | 基底・純粋/混合状態 | 特性多項式係数・トレース・行列式 |
 
-入力JSONは `operation` と上表の入力フィールドを持つ。未知のフィールド・浮動小数・自由記述の数式文字列は受け付けない。
+入力JSONは `operation` と上表の入力フィールドを持つ。未知のフィールドと浮動小数は入力エラーになる。
 有理数は `{"numerator":2,"denominator":3}` のような既約分数で表す。
 従来の3操作では、平方根の入力は0以上200,000,000以下の整数、統計は1〜64個・絶対値1,000,000以下の整数。
 追加した6操作の有理数・式の上限は下記を参照。
 範囲外・統計の空配列は終了4、JSONの構造エラーは終了2、ReasonScript実行エラーは終了5、検算不一致は終了9。比較の精度予算不足は終了6で、等値や近似結果を返さない。
 共通CLIはReasonScriptを含む子プロセス群に300秒の期限を設定する。
+
+## DSN 数式記法
+
+UTF-8 のテキストファイルに式を一つ書き、`--input-notation dsn` を指定すると、既存の `NORMALIZE_EXACT` で簡約と検算を行う。
+
+```sh
+printf '%s\n' '\frac{1}{2} - \frac{1}{2} \cdot \sqrt{8}' > expression.dsn
+mathlang compute expression.dsn --input-notation dsn --format text
+# \frac{1}{2} - \sqrt{2}
+```
+
+- 整数、`\sqrt{整数}`、`+`、`-`、`\cdot`、丸括弧、`\frac{式}{非零の有理定数}` を使う。たとえば `\frac{1+\sqrt{5}}{2}` や `(1+\sqrt{2})\cdot(1-\sqrt{2})` を入力できる。
+- 数値式を `=`、`\neq`、`<`、`>`、`\le`、`\ge`（`!=`、`<=`、`>=` も可）でつなぐと既存の厳密比較を行う。テキストでは確定した大小関係を表示し、JSONの `result.relation_holds` で入力した関係の真偽を返す。
+- トークン間には改行を含む空白を置ける。展開した数式は最大32項、分子・分母は各80桁、根号内は0〜200,000,000、括弧と分数の深さは最大64。構文エラーは入力内のバイト位置と終了2を返し、計算範囲の超過や分母ゼロは終了4を返す。
+- `--format text` は成功時に専用記法の式を1行出力する。出力が入力上限内に収まる場合、そのまま再入力できる。`--format json` または `--output PATH` では `result.dsn_notation` に同じ式が入り、`result.verification` で検算結果を確認できる。
 
 ## 計算と検算
 

@@ -1,4 +1,5 @@
 use crate::*;
+use mathlang_mirp::calculation::{CalculationAnswer, CalculationRequest};
 use mathlang_mirp::knowledge::{KnowledgeSpace, KnowledgeUnit};
 use mathlang_verification::{
     counterexample, dsn,
@@ -144,9 +145,13 @@ pub fn execute(cli: &Cli, config: &Config, e: &mut Value) -> Result<()> {
             verify(cli, config, e, input, knowledge.as_deref())?
         }
         Command::Proof { action } => {
-            let (input, plan, knowledge) = match action {
-                ProofAction::Plan { input, knowledge } => (input, true, knowledge.as_deref()),
-                ProofAction::Counterexample { input } => (input, false, None),
+            let (input, plan, knowledge, dsn_output) = match action {
+                ProofAction::Plan {
+                    input,
+                    knowledge,
+                    dsn_output,
+                } => (input, true, knowledge.as_deref(), *dsn_output),
+                ProofAction::Counterexample { input } => (input, false, None, false),
             };
             let r = request(input)?;
             validate(&r.obligation)?;
@@ -158,11 +163,48 @@ pub fn execute(cli: &Cli, config: &Config, e: &mut Value) -> Result<()> {
             } else {
                 json!({"obligation":r.obligation,"candidates":counterexample::search_finite(&r.obligation,1000).map_err(resource_error)?,"note":"Candidates only; REFUTED requires verify with a checked whole-statement negation."})
             };
+            if dsn_output {
+                let mut formulas: Vec<_> = r
+                    .obligation
+                    .context
+                    .assumptions
+                    .iter()
+                    .chain(r.obligation.assumptions.iter().map(|a| &a.proposition))
+                    .map(formula_display::render)
+                    .collect();
+                formulas.push(formula_display::render(&r.obligation.goal));
+                e["result"]["dsn_notation"] = json!(formulas.join("\n"));
+            }
         }
-        Command::Solve { problem } => {
+        Command::Solve {
+            problem,
+            input_notation,
+            check_solutions,
+            within,
+        } => {
+            let dsn = *input_notation == SolveNotation::Dsn;
+            if !dsn && (check_solutions.is_some() || within.is_some()) {
+                return Err(Error::new(
+                    2,
+                    "--check-solutions and --within require --input-notation dsn",
+                ));
+            }
+            let submitted = check_solutions
+                .as_deref()
+                .map(notation::parse_solution_set)
+                .transpose()?;
+            let interval = within
+                .as_deref()
+                .map(notation::parse_interval)
+                .transpose()?;
+            let worker = if dsn {
+                "__solve-dsn-worker"
+            } else {
+                "__solve-worker"
+            };
             let binary = std::env::current_exe().map_err(|x| Error::new(5, x))?;
             let mut child = Process::new(binary);
-            child.args(["__solve-worker", problem]);
+            child.args([worker, problem]);
             let output = crate::process::capture(&mut child, std::time::Duration::from_secs(300))?;
             e["result"] = serde_json::from_slice(&output.stdout).map_err(|x| {
                 Error::new(
@@ -183,6 +225,37 @@ pub fn execute(cli: &Cli, config: &Config, e: &mut Value) -> Result<()> {
                     "existing MIRP solver did not complete; inspect result diagnostics",
                 ));
             }
+            if dsn {
+                let result = serde_json::from_value(e["result"]["result"].clone())
+                    .map_err(|e| Error::new(9, e))?;
+                let mut text = notation::render_solution(&result)?;
+                if submitted.is_some() || interval.is_some() {
+                    let roots = notation::solution_expressions(&result)?;
+                    if let Some(submitted) = submitted {
+                        let matches =
+                            mathlang_mirp::exact::equal_expression_sets(&roots, &submitted)
+                                .map_err(|e| Error::new(4, e))?;
+                        e["result"]["solution_check"] = json!({"matches":matches});
+                        text.push_str(if matches {
+                            "\n\\text{提出した解集合は一致}"
+                        } else {
+                            "\n\\text{提出した解集合は不一致}"
+                        });
+                    }
+                    if let Some(interval) = interval {
+                        let mut values = Vec::new();
+                        for root in roots {
+                            if interval.contains(&root)? {
+                                values.push(notation::render(&root));
+                            }
+                        }
+                        let restricted = notation::solution_set(values);
+                        e["result"]["interval_solutions"] = json!(restricted);
+                        text.push_str(&format!("\n\\text{{指定区間内の解}}\\quad {restricted}"));
+                    }
+                }
+                e["result"]["dsn_notation"] = json!(text);
+            }
         }
         Command::Numerical { input } => {
             let request: mathlang_verification::numerical::Request = read(input)?;
@@ -201,8 +274,19 @@ pub fn execute(cli: &Cli, config: &Config, e: &mut Value) -> Result<()> {
                 ));
             }
         }
-        Command::Compute { input } => {
-            let request: mathlang_mirp::calculation::CalculationRequest = read(input)?;
+        Command::Compute {
+            input,
+            input_notation,
+            dsn_output,
+        } => {
+            let (request, relation): (CalculationRequest, _) = match input_notation {
+                InputNotation::Json => (read(input)?, None),
+                InputNotation::Dsn => {
+                    let bytes = fs::read(input).map_err(|e| Error::new(8, e))?;
+                    let source = std::str::from_utf8(&bytes).map_err(|e| Error::new(2, e))?;
+                    notation::parse_request(source)?
+                }
+            };
             request.validate().map_err(|e| Error::new(4, e))?;
             let mut child = Process::new(std::env::current_exe().map_err(|e| Error::new(5, e))?);
             // The request travels over stdin: large matrices exceed the per-argument argv limit.
@@ -223,6 +307,17 @@ pub fn execute(cli: &Cli, config: &Config, e: &mut Value) -> Result<()> {
                         .unwrap_or(5),
                     format!("calculation failed: {}", e["result"]["diagnostic"]),
                 ));
+            }
+            if *dsn_output || *input_notation == InputNotation::Dsn {
+                let answer = serde_json::from_value(e["result"]["answer"].clone())
+                    .map_err(|e| Error::new(9, e))?;
+                if let (Some(relation), CalculationAnswer::ExactComparison { comparison }) =
+                    (relation, &answer)
+                {
+                    e["result"]["relation_holds"] =
+                        json!(relation.holds(comparison.ordering.clone()));
+                }
+                e["result"]["dsn_notation"] = json!(calculation_display::render(&answer));
             }
         }
         Command::Knowledge { action } => match action {

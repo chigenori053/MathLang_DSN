@@ -11,8 +11,8 @@ fn temp() -> PathBuf {
 }
 fn run(args: &[&str], code: i32) -> Value {
     let r = Command::new(env!("CARGO_BIN_EXE_mathlang"))
-        .args(args)
         .args(["--format", "json"])
+        .args(args)
         .output()
         .unwrap();
     assert_eq!(
@@ -74,6 +74,413 @@ fn exact_calculations_use_knowledge_and_preserve_error_contracts() {
 }
 
 #[test]
+fn dsn_notation_normalizes_and_round_trips_through_compute() {
+    let directory = temp();
+    let input = directory.join("expression.dsn");
+    let args = [
+        "compute",
+        input.to_str().unwrap(),
+        "--input-notation",
+        "dsn",
+    ];
+    for (source, expected) in [
+        (r"\sqrt{72}", r"6 \cdot \sqrt{2}"),
+        (
+            "\\frac{1}{2}\n - \\frac{1}{2} \\cdot \\sqrt{8}",
+            r"\frac{1}{2} - \sqrt{2}",
+        ),
+        (r"\sqrt{8} - 2 \cdot \sqrt{2}", "0"),
+        (r"+\sqrt{2} - 2 \cdot \sqrt{2}", r"-\sqrt{2}"),
+        (
+            r"-\frac{1}{3} \cdot \sqrt{5} + \sqrt{7}",
+            r"-\frac{1}{3} \cdot \sqrt{5} + \sqrt{7}",
+        ),
+    ] {
+        fs::write(&input, source).unwrap();
+        let response = run(&args, 0);
+        let result = &response["result"];
+        assert_eq!(result["verification"]["status"], "VERIFIED");
+        assert_eq!(result["dsn_notation"], expected);
+
+        let text = Command::new(env!("CARGO_BIN_EXE_mathlang"))
+            .args(args)
+            .args(["--format", "text"])
+            .output()
+            .unwrap();
+        assert!(text.status.success(), "{text:?}");
+        assert_eq!(
+            std::str::from_utf8(&text.stdout).unwrap(),
+            format!("{expected}\n")
+        );
+        fs::write(&input, text.stdout).unwrap();
+        assert_eq!(run(&args, 0)["result"]["answer"], result["answer"]);
+    }
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn dsn_notation_reports_syntax_and_existing_calculation_limits() {
+    let directory = temp();
+    let input = directory.join("expression.dsn");
+    let args = [
+        "compute",
+        input.to_str().unwrap(),
+        "--input-notation",
+        "dsn",
+    ];
+    for source in [
+        r"\frac{1}{2",
+        r"\sqrt{\sqrt{2}}",
+        r"6\sqrt{2}",
+        r"\sqrt{2} +",
+        r"\input{file}",
+    ] {
+        fs::write(&input, source).unwrap();
+        let response = run(&args, 2);
+        assert!(response["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("at byte"));
+        assert!(response["result"].get("dsn_notation").is_none());
+    }
+    for source in [
+        r"\frac{1}{0}".to_owned(),
+        r"\sqrt{200000001}".to_owned(),
+        r"\sqrt{9223372036854775808}".to_owned(),
+        vec!["1"; 33].join(" + "),
+    ] {
+        fs::write(&input, source).unwrap();
+        assert!(run(&args, 4)["result"].get("dsn_notation").is_none());
+    }
+    let input_max = "9".repeat(80);
+    let output = format!("1{}", "0".repeat(80));
+    fs::write(&input, format!("{input_max} + 1")).unwrap();
+    assert_eq!(run(&args, 0)["result"]["dsn_notation"], output);
+    fs::write(&input, output).unwrap();
+    run(&args, 4);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn dsn_solve_displays_verified_steps_and_distinguishes_unary_minus_from_a_squared_base() {
+    for (equation, roots, steps) in [
+        (
+            "x^{2} - 5x + 6 = 0",
+            json!([2, 3]),
+            r"x^{2} - 5 \cdot x + 6 = 0
+(x - 2) \cdot (x - 3) = 0
+x \in \{2, 3\}",
+        ),
+        (
+            "-x^{2} + 4 = 0",
+            json!([-2, 2]),
+            r"-x^{2} + 4 = 0
+-(x + 2) \cdot (x - 2) = 0
+x \in \{-2, 2\}",
+        ),
+        (
+            "(-x)^{2} + 4 = 0",
+            json!([]),
+            r"x^{2} + 4 = 0
+D = (0)^{2} - 4 \cdot (1) \cdot (4) = -16
+x \in \varnothing",
+        ),
+        (
+            r"2 \cdot (x - 3)^{2} + 7 = 7",
+            json!([3]),
+            r"2 \cdot x^{2} - 12 \cdot x + 18 = 0
+2 \cdot (x - 3)^{2} = 0
+x \in \{3\}",
+        ),
+    ] {
+        let args = ["solve", "--input-notation", "dsn", "--", equation];
+        let response = run(&args, 0);
+        assert_eq!(response["result"]["result"]["status"], "COMPLETE");
+        assert_eq!(response["result"]["result"]["answer"], roots);
+        assert_eq!(response["result"]["dsn_notation"], steps);
+        let text = Command::new(env!("CARGO_BIN_EXE_mathlang"))
+            .args(["--format", "text"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(text.status.success(), "{text:?}");
+        assert_eq!(
+            String::from_utf8(text.stdout).unwrap(),
+            format!("{steps}\n")
+        );
+    }
+    let legacy = run(&["solve", "Solve -x^2 + 4 = 0."], 0);
+    assert_eq!(legacy["result"]["result"]["answer"], json!([]));
+    assert!(legacy["result"].get("dsn_notation").is_none());
+    run(&["solve", "--unknown-flag"], 2);
+    for equation in ["x^{3} = 0", "x^{2} + 1", "x^{2} = x^{2} + 1"] {
+        let invalid = run(&["solve", "--input-notation", "dsn", equation], 4);
+        assert!(invalid["result"].get("dsn_notation").is_none());
+    }
+}
+
+#[test]
+fn dsn_solve_verifies_and_displays_exact_formula_roots() {
+    for (equation, substitution, solution, roots) in [
+        (
+            "x^{2} - 2 = 0",
+            r"\frac{0 \pm \sqrt{8}}{2}",
+            r"x \in \{-\sqrt{2}, \sqrt{2}\}",
+            [(0, -1, 2, 1), (0, 1, 2, 1)].as_slice(),
+        ),
+        (
+            "2x^{2} + 2x - 1 = 0",
+            r"\frac{-2 \pm \sqrt{12}}{4}",
+            r"x \in \{\frac{-1 - \sqrt{3}}{2}, \frac{-1 + \sqrt{3}}{2}\}",
+            &[(-1, -1, 3, 2), (-1, 1, 3, 2)],
+        ),
+        (
+            "-2x^{2} + 2x + 1 = 0",
+            r"\frac{-2 \pm \sqrt{12}}{-4}",
+            r"x \in \{\frac{1 - \sqrt{3}}{2}, \frac{1 + \sqrt{3}}{2}\}",
+            &[(1, -1, 3, 2), (1, 1, 3, 2)],
+        ),
+        (
+            "4x^{2} - 4x + 1 = 0",
+            r"\frac{4 \pm \sqrt{0}}{8}",
+            r"x \in \{\frac{1}{2}\}",
+            &[(1, 0, 1, 2)],
+        ),
+        (
+            "2x^{2} + x - 1 = 0",
+            r"\frac{-1 \pm \sqrt{9}}{4}",
+            r"x \in \{-1, \frac{1}{2}\}",
+            &[(-1, 0, 1, 1), (1, 0, 1, 2)],
+        ),
+    ] {
+        let args = ["solve", "--input-notation", "dsn", "--", equation];
+        let response = run(&args, 0);
+        let result = &response["result"]["result"];
+        let exact = json!(roots
+            .iter()
+            .map(|&(n, k, r, d)| json!({
+                "numerator": n, "radical_coefficient": k, "radicand": r, "denominator": d,
+            }))
+            .collect::<Vec<_>>());
+        assert_eq!(result["status"], "COMPLETE");
+        assert_eq!(result["problem_evaluation"]["mathematical_status"], "VALID");
+        assert_eq!(result["exact_answer"], exact);
+        let validation = result["trace"].as_array().unwrap().last().unwrap();
+        assert_eq!(validation["ru_ref"], "ExactRootValidationRU");
+        assert_eq!(validation["ruo"]["output"]["roots"], exact);
+        assert_eq!(validation["ruo"]["output"]["verified"], true);
+
+        let displayed = response["result"]["dsn_notation"].as_str().unwrap();
+        let lines: Vec<_> = displayed.lines().collect();
+        assert_eq!(lines.len(), 4);
+        assert!(lines[1].starts_with("D = "));
+        assert_eq!(
+            lines[2],
+            format!(r"x = \frac{{-b \pm \sqrt{{D}}}}{{2 \cdot a}} = {substitution}")
+        );
+        assert_eq!(lines[3], solution);
+        let text = Command::new(env!("CARGO_BIN_EXE_mathlang"))
+            .args(["--format", "text"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(text.status.success(), "{text:?}");
+        assert_eq!(
+            String::from_utf8(text.stdout).unwrap(),
+            format!("{displayed}\n")
+        );
+    }
+    let legacy = run(&["solve", "Solve x^2 - 2 = 0."], 0);
+    assert_eq!(legacy["result"]["result"]["status"], "UNKNOWN");
+    assert!(legacy["result"]["result"].get("exact_answer").is_none());
+}
+
+#[test]
+fn dsn_compound_expressions_reuse_exact_comparison_and_normalization() {
+    let directory = temp();
+    let input = directory.join("expression.dsn");
+    let args = [
+        "compute",
+        input.to_str().unwrap(),
+        "--input-notation",
+        "dsn",
+    ];
+    fs::write(&input, r"\frac{1+\sqrt{5}}{2}").unwrap();
+    let normalized = run(&args, 0);
+    assert_eq!(
+        normalized["result"]["dsn_notation"],
+        r"\frac{1}{2} + \frac{1}{2} \cdot \sqrt{5}"
+    );
+    fs::write(
+        &input,
+        normalized["result"]["dsn_notation"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        run(&args, 0)["result"]["answer"],
+        normalized["result"]["answer"]
+    );
+    fs::write(&input, r"(1+\sqrt{2}) \cdot (1-\sqrt{2})").unwrap();
+    assert_eq!(run(&args, 0)["result"]["dsn_notation"], "-1");
+    fs::write(&input, r"\frac{1+\sqrt{5}}{\sqrt{4}}").unwrap();
+    assert_eq!(
+        run(&args, 0)["result"]["answer"],
+        normalized["result"]["answer"]
+    );
+    for (source, displayed, holds) in [
+        (r"\sqrt{8} > \sqrt{7}", r"2 \cdot \sqrt{2} > \sqrt{7}", true),
+        (
+            r"\sqrt{8} \le \sqrt{7}",
+            r"2 \cdot \sqrt{2} > \sqrt{7}",
+            false,
+        ),
+        (
+            r"\sqrt{8} = 2 \cdot \sqrt{2}",
+            r"2 \cdot \sqrt{2} = 2 \cdot \sqrt{2}",
+            true,
+        ),
+        (
+            r"\sqrt{7} \neq \sqrt{8}",
+            r"\sqrt{7} < 2 \cdot \sqrt{2}",
+            true,
+        ),
+    ] {
+        fs::write(&input, source).unwrap();
+        let result = &run(&args, 0)["result"];
+        assert_eq!(result["dsn_notation"], displayed);
+        assert_eq!(result["relation_holds"], holds);
+        assert_eq!(result["verification"]["status"], "VERIFIED");
+    }
+    for source in [
+        r"\frac{1}{1-1}",
+        r"\frac{1}{\sqrt{2}}",
+        r"\sqrt{200000001}\cdot\sqrt{0}",
+    ] {
+        fs::write(&input, source).unwrap();
+        run(&args, 4);
+    }
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn dsn_rational_equations_round_trip_solution_sets_and_filter_intervals() {
+    let equation = r"\frac{x^{2}}{2}-1=0";
+    let response = run(&["solve", "--input-notation", "dsn", equation], 0);
+    let text = response["result"]["dsn_notation"].as_str().unwrap();
+    assert_eq!(text.lines().next(), Some(equation));
+    assert!(text.contains(r"\text{移項して両辺を } 2 \text{ 倍}"));
+    assert!(text.contains("x^{2} - 2 = 0"));
+    let submitted = text.lines().last().unwrap();
+    let result = run(
+        &[
+            "solve",
+            "--input-notation",
+            "dsn",
+            "--check-solutions",
+            submitted,
+            "--within",
+            r"x \in [\sqrt{2}, 2)",
+            equation,
+        ],
+        0,
+    );
+    assert_eq!(result["result"]["solution_check"]["matches"], true);
+    assert_eq!(
+        result["result"]["interval_solutions"],
+        r"x \in \{\sqrt{2}\}"
+    );
+    let result = run(
+        &[
+            "solve",
+            "--input-notation",
+            "dsn",
+            "--check-solutions",
+            r"x \in \{\sqrt{2}\}",
+            "--within",
+            r"x \in (0, \sqrt{2})",
+            equation,
+        ],
+        0,
+    );
+    assert_eq!(result["result"]["solution_check"]["matches"], false);
+    assert_eq!(result["result"]["interval_solutions"], r"x \in \varnothing");
+    let compound = r"\frac{x^{2}+x}{1+\frac{1}{2}}=\frac{1}{3}";
+    let result = run(&["solve", "--input-notation", "dsn", compound], 0);
+    let solution = result["result"]["dsn_notation"]
+        .as_str()
+        .unwrap()
+        .lines()
+        .last()
+        .unwrap();
+    assert_eq!(
+        solution,
+        r"x \in \{\frac{-1 - \sqrt{3}}{2}, \frac{-1 + \sqrt{3}}{2}\}"
+    );
+    assert_eq!(
+        run(
+            &[
+                "solve",
+                "--input-notation",
+                "dsn",
+                "--check-solutions",
+                solution,
+                compound
+            ],
+            0
+        )["result"]["solution_check"]["matches"],
+        true
+    );
+    for invalid in [r"\frac{x^{2}}{x}=0", r"\frac{x^{2}}{1-1}=0"] {
+        run(&["solve", "--input-notation", "dsn", invalid], 4);
+    }
+    run(
+        &[
+            "solve",
+            "--input-notation",
+            "dsn",
+            "--within",
+            r"x \in [2, 1]",
+            equation,
+        ],
+        4,
+    );
+}
+
+#[test]
+fn dsn_output_formats_typed_calculation_results_and_proof_goals() {
+    let fixture = std::path::Path::new(mathlang_cli::ROOT).join("mirp/fixtures/calculation");
+    for (file, expected) in [
+        ("plane_distance.json", r"d = 2 \cdot \sqrt{2}"),
+        ("line_circle.json", r"\{"),
+        ("physics_newton_force.json", r"F = (3)\,\mathrm{N}"),
+        ("quantum_density_matrix.json", r"\rho = \begin{bmatrix}"),
+        ("expectation.json", r"\mathbb{E}[X]"),
+    ] {
+        let path = fixture.join(file);
+        let result = run(&["compute", path.to_str().unwrap(), "--dsn-output"], 0);
+        assert_eq!(result["result"]["verification"]["status"], "VERIFIED");
+        let text = result["result"]["dsn_notation"].as_str().unwrap();
+        assert!(text.contains(expected), "{file}: {text}");
+    }
+    let obligation =
+        std::path::Path::new(mathlang_cli::ROOT).join("verification/fixtures/MV-01.json");
+    let response = run(
+        &[
+            "proof",
+            "plan",
+            obligation.to_str().unwrap(),
+            "--dsn-output",
+        ],
+        0,
+    );
+    assert_eq!(response["formal_status"], "UNKNOWN");
+    assert!(response["result"]["dsn_notation"]
+        .as_str()
+        .unwrap()
+        .contains(r"\forall"));
+}
+
+#[test]
 fn rational_statistics_and_radical_operations_have_cli_evidence() {
     let fixtures = std::path::Path::new(mathlang_cli::ROOT).join("mirp/fixtures/calculation");
     for (file, id, kind) in [
@@ -110,6 +517,7 @@ fn rational_statistics_and_radical_operations_have_cli_evidence() {
         );
         assert_eq!(result["answer"]["kind"], kind);
         assert_eq!(result["verification"]["status"], "VERIFIED");
+        assert!(result.get("dsn_notation").is_none());
         assert_eq!(result["verification"]["formal_status"], "NOT_CHECKED");
         assert!(result["explanation"][0].as_str().unwrap().contains(id));
         assert!(response["formal_status"].is_null());

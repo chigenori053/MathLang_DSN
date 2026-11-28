@@ -1,0 +1,530 @@
+use crate::{Error, Result};
+use mathlang_mirp::calculation::CalculationRequest;
+use mathlang_mirp::exact::{
+    ExactComparison, ExactExpression, ExactOrdering, ExactRational, RadicalTerm,
+};
+use mathlang_mirp::native::{MathLangResult, QuadraticRoot};
+
+pub(crate) fn parse_solution_set(source: &str) -> Result<Vec<ExactExpression>> {
+    let mut parser = Parser {
+        source,
+        rest: source,
+    };
+    parser.expect("x")?;
+    parser.expect(r"\in")?;
+    let mut roots = Vec::new();
+    if !parser.take(r"\varnothing") {
+        parser.expect(r"\{")?;
+        if !parser.take(r"\}") {
+            loop {
+                if roots.len() == 32 {
+                    return Err(parser.error(4, "at most 32 solution entries"));
+                }
+                roots.push(parser.sum(0)?);
+                if parser.take(r"\}") {
+                    break;
+                }
+                parser.expect(",")?;
+            }
+        }
+    }
+    if !parser.rest.trim_start().is_empty() {
+        return Err(parser.error(2, "expected end of solution set"));
+    }
+    Ok(roots)
+}
+
+pub(crate) fn solution_expressions(result: &MathLangResult) -> Result<Vec<ExactExpression>> {
+    if result.status != mathlang_mirp::native::ReasoningStatus::Complete {
+        return Err(Error::new(
+            4,
+            "the solver has no verified complete solution set",
+        ));
+    }
+    if let Some(roots) = &result.exact_answer {
+        return Ok(roots
+            .iter()
+            .map(|root| root_expression(root, root.denominator))
+            .collect());
+    }
+    let roots = result
+        .answer
+        .as_ref()
+        .ok_or_else(|| Error::new(9, "missing solution set"))?;
+    Ok(roots
+        .iter()
+        .map(|&n| ExactExpression {
+            terms: vec![RadicalTerm {
+                coefficient: ExactRational::new(n, 1),
+                radicand: 1,
+            }],
+        })
+        .collect())
+}
+
+pub(crate) struct Interval {
+    lower: ExactExpression,
+    upper: ExactExpression,
+    open_left: bool,
+    open_right: bool,
+}
+
+pub(crate) fn parse_interval(source: &str) -> Result<Interval> {
+    let mut parser = Parser {
+        source,
+        rest: source,
+    };
+    parser.expect("x")?;
+    parser.expect(r"\in")?;
+    let open_left = parser.take("(");
+    if !open_left {
+        parser.expect("[")?;
+    }
+    let lower = parser.sum(0)?;
+    parser.expect(",")?;
+    let upper = parser.sum(0)?;
+    let open_right = parser.take(")");
+    if !open_right {
+        parser.expect("]")?;
+    }
+    if !parser.rest.trim_start().is_empty() {
+        return Err(parser.error(2, "expected end of interval"));
+    }
+    if lower
+        .compare_values(&upper)
+        .map_err(comparison_error)?
+        .ordering
+        == ExactOrdering::Greater
+    {
+        return Err(parser.error(4, "interval lower bound exceeds upper bound"));
+    }
+    Ok(Interval {
+        lower,
+        upper,
+        open_left,
+        open_right,
+    })
+}
+
+impl Interval {
+    pub(crate) fn contains(&self, value: &ExactExpression) -> Result<bool> {
+        let left = value
+            .compare_values(&self.lower)
+            .map_err(comparison_error)?
+            .ordering;
+        let right = value
+            .compare_values(&self.upper)
+            .map_err(comparison_error)?
+            .ordering;
+        Ok(left != ExactOrdering::Less
+            && (left != ExactOrdering::Equal || !self.open_left)
+            && right != ExactOrdering::Greater
+            && (right != ExactOrdering::Equal || !self.open_right))
+    }
+}
+
+fn comparison_error(message: String) -> Error {
+    let code = if message.starts_with("RESOURCE_LIMIT") {
+        6
+    } else {
+        4
+    };
+    Error::new(code, message)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Comparison {
+    Equal,
+    NotEqual,
+    Less,
+    LessOrEqual,
+    Greater,
+    GreaterOrEqual,
+}
+
+impl Comparison {
+    pub(crate) fn holds(self, ordering: ExactOrdering) -> bool {
+        match self {
+            Self::Equal => ordering == ExactOrdering::Equal,
+            Self::NotEqual => ordering != ExactOrdering::Equal,
+            Self::Less => ordering == ExactOrdering::Less,
+            Self::LessOrEqual => ordering != ExactOrdering::Greater,
+            Self::Greater => ordering == ExactOrdering::Greater,
+            Self::GreaterOrEqual => ordering != ExactOrdering::Less,
+        }
+    }
+}
+
+pub(crate) fn parse_request(source: &str) -> Result<(CalculationRequest, Option<Comparison>)> {
+    let mut parser = Parser {
+        source,
+        rest: source,
+    };
+    let left = parser.sum(0)?;
+    if parser.rest.trim_start().is_empty() {
+        return Ok((
+            CalculationRequest::NormalizeExact { expression: left },
+            None,
+        ));
+    }
+    let relation = [
+        (r"\leq", Comparison::LessOrEqual),
+        (r"\le", Comparison::LessOrEqual),
+        ("<=", Comparison::LessOrEqual),
+        (r"\geq", Comparison::GreaterOrEqual),
+        (r"\ge", Comparison::GreaterOrEqual),
+        (">=", Comparison::GreaterOrEqual),
+        (r"\neq", Comparison::NotEqual),
+        (r"\ne", Comparison::NotEqual),
+        ("!=", Comparison::NotEqual),
+        ("<", Comparison::Less),
+        (">", Comparison::Greater),
+        ("=", Comparison::Equal),
+    ]
+    .into_iter()
+    .find_map(|(token, relation)| parser.take(token).then_some(relation))
+    .ok_or_else(|| parser.error(2, "expected a comparison or end of expression"))?;
+    let right = parser.sum(0)?;
+    if !parser.rest.trim_start().is_empty() {
+        return Err(parser.error(2, "expected end of comparison"));
+    }
+    let request = match relation {
+        Comparison::Equal | Comparison::NotEqual => CalculationRequest::ExactEqual { left, right },
+        _ => CalculationRequest::ExactCompare { left, right },
+    };
+    Ok((request, Some(relation)))
+}
+
+struct Parser<'a> {
+    source: &'a str,
+    rest: &'a str,
+}
+
+impl<'a> Parser<'a> {
+    fn byte(&self) -> usize {
+        self.source.len() - self.rest.trim_start().len() + 1
+    }
+
+    fn error(&self, code: i32, message: &str) -> Error {
+        Error::new(
+            code,
+            format!("DSN notation at byte {}: {message}", self.byte()),
+        )
+    }
+
+    fn take(&mut self, token: &str) -> bool {
+        if let Some(rest) = self.rest.trim_start().strip_prefix(token) {
+            self.rest = rest;
+            return true;
+        }
+        false
+    }
+
+    fn expect(&mut self, token: &str) -> Result<()> {
+        if self.take(token) {
+            Ok(())
+        } else {
+            Err(self.error(2, &format!("expected '{token}'")))
+        }
+    }
+
+    fn digits(&mut self) -> Result<&'a str> {
+        self.rest = self.rest.trim_start();
+        let end = self.rest.bytes().take_while(u8::is_ascii_digit).count();
+        if end == 0 {
+            return Err(self.error(2, "expected decimal digits"));
+        }
+        let (digits, rest) = self.rest.split_at(end);
+        self.rest = rest;
+        Ok(digits)
+    }
+
+    fn braced_digits(&mut self) -> Result<&'a str> {
+        self.expect("{")?;
+        let digits = self.digits()?;
+        self.expect("}")?;
+        Ok(digits)
+    }
+
+    fn radicand(&mut self) -> Result<i64> {
+        let byte = self.byte();
+        let digits = self.braced_digits()?;
+        digits
+            .parse()
+            .ok()
+            .filter(|r| (0..=200_000_000).contains(r))
+            .ok_or_else(|| {
+                Error::new(
+                    4,
+                    format!("DSN notation at byte {byte}: radicand is out of range"),
+                )
+            })
+    }
+
+    fn sum(&mut self, depth: usize) -> Result<ExactExpression> {
+        if depth > 64 {
+            return Err(self.error(4, "expression nesting exceeds 64 levels"));
+        }
+        let mut negative = self.take("-");
+        if !negative {
+            self.take("+");
+        }
+        let mut terms = Vec::new();
+        loop {
+            let mut product = self.atom(depth)?;
+            while self.take(r"\cdot") {
+                product = product
+                    .multiply_terms(&self.atom(depth)?)
+                    .map_err(|e| self.error(4, &e))?;
+            }
+            if negative {
+                for term in &mut product.terms {
+                    let n = &mut term.coefficient.numerator;
+                    if n.starts_with('-') {
+                        n.remove(0);
+                    } else {
+                        n.insert(0, '-');
+                    }
+                }
+            }
+            terms.extend(product.terms);
+            if terms.len() > 32 {
+                return Err(self.error(4, "at most 32 radical terms per expression"));
+            }
+            negative = self.take("-");
+            if !negative && !self.take("+") {
+                return Ok(ExactExpression { terms });
+            }
+        }
+    }
+
+    fn group(&mut self, open: &str, close: &str, depth: usize) -> Result<ExactExpression> {
+        self.expect(open)?;
+        let expression = self.sum(depth + 1)?;
+        self.expect(close)?;
+        Ok(expression)
+    }
+
+    fn atom(&mut self, depth: usize) -> Result<ExactExpression> {
+        if self.take(r"\frac") {
+            let mut numerator = self.group("{", "}", depth)?;
+            let denominator = self.group("{", "}", depth)?;
+            numerator
+                .divide_by_constant(&denominator)
+                .map_err(|e| self.error(4, &e))?;
+            return Ok(numerator);
+        }
+        if self.rest.trim_start().starts_with('(') {
+            return self.group("(", ")", depth);
+        }
+        let (numerator, radicand) = if self.take(r"\sqrt") {
+            ("1", self.radicand()?)
+        } else {
+            (self.digits()?, 1)
+        };
+        Ok(ExactExpression {
+            terms: vec![RadicalTerm {
+                coefficient: ExactRational {
+                    numerator: numerator.into(),
+                    denominator: "1".into(),
+                },
+                radicand,
+            }],
+        })
+    }
+}
+
+pub(crate) fn render(expression: &ExactExpression) -> String {
+    let mut output = String::new();
+    for term in &expression.terms {
+        let numerator = &term.coefficient.numerator;
+        let denominator = &term.coefficient.denominator;
+        let magnitude = numerator.strip_prefix('-').unwrap_or(numerator);
+        let negative = magnitude != numerator;
+        if output.is_empty() {
+            if negative {
+                output.push('-');
+            }
+        } else {
+            output.push_str(if negative { " - " } else { " + " });
+        }
+        let has_radical = term.radicand != 1;
+        if !(has_radical && magnitude == "1" && denominator == "1") {
+            if denominator == "1" {
+                output.push_str(magnitude);
+            } else {
+                output.push_str(&format!(r"\frac{{{magnitude}}}{{{denominator}}}"));
+            }
+            if has_radical {
+                output.push_str(r" \cdot ");
+            }
+        }
+        if has_radical {
+            output.push_str(&format!(r"\sqrt{{{}}}", term.radicand));
+        }
+    }
+    if output.is_empty() {
+        output.push('0');
+    }
+    output
+}
+
+pub(crate) fn render_comparison(value: &ExactComparison) -> String {
+    let relation = match value.ordering {
+        ExactOrdering::Less => "<",
+        ExactOrdering::Equal => "=",
+        ExactOrdering::Greater => ">",
+    };
+    format!(
+        "{} {relation} {}",
+        render(&value.left),
+        render(&value.right)
+    )
+}
+
+pub(crate) fn render_solution(result: &MathLangResult) -> Result<String> {
+    let recognition = result
+        .trace
+        .iter()
+        .find(|step| step.ru_ref == "QuadraticEquationRecognitionRU")
+        .ok_or_else(|| Error::new(9, "missing quadratic equation trace"))?;
+    let [c, b, a]: [i64; 3] =
+        serde_json::from_value(recognition.ruo["output"]["coefficients"].clone())
+            .map_err(|e| Error::new(9, e))?;
+    let mut equations = Vec::new();
+    if let Some(step) = result
+        .trace
+        .iter()
+        .find(|step| step.ru_ref == "ClearDenominatorsRU")
+    {
+        let output = &step.ruo["output"];
+        let source = output["equation"]
+            .as_str()
+            .ok_or_else(|| Error::new(9, "missing source equation"))?;
+        let multiplier = output["multiplier"]
+            .as_str()
+            .ok_or_else(|| Error::new(9, "missing denominator multiplier"))?;
+        equations.push(source.into());
+        equations.push(format!(
+            r"\text{{移項して両辺を }} {multiplier} \text{{ 倍}}"
+        ));
+    }
+    equations.push(format!("{} = 0", polynomial(a, b, c)));
+    if let Some(step) = result
+        .trace
+        .iter()
+        .rev()
+        .find(|step| step.ruo["source"] == "MathLang_DSN/knowledge-runtime")
+        .filter(|step| step.ruo["result"]["verified"] == true || result.exact_answer.is_some())
+    {
+        match step.ruo["capability_id"].as_str() {
+            Some("FACTOR_QUADRATIC_INTEGER") => {
+                let factors: Vec<i64> =
+                    serde_json::from_value(step.ruo["result"]["factors"].clone())
+                        .map_err(|e| Error::new(9, e))?;
+                let (leading, product) = match factors.as_slice() {
+                    [leading, root] => (*leading, format!("{}^{{2}}", factor(*root))),
+                    [leading, left, right] => (
+                        *leading,
+                        format!(r"{} \cdot {}", factor(*left), factor(*right)),
+                    ),
+                    _ => return Err(Error::new(9, "invalid quadratic factor trace")),
+                };
+                let prefix = match leading {
+                    1 => String::new(),
+                    -1 => "-".into(),
+                    _ => format!(r"{leading} \cdot "),
+                };
+                equations.push(format!("{prefix}{product} = 0"));
+            }
+            Some("SOLVE_QUADRATIC") => {
+                let discriminant = i128::from(b).pow(2) - 4 * i128::from(a) * i128::from(c);
+                equations.push(format!(
+                    r"D = ({b})^{{2}} - 4 \cdot ({a}) \cdot ({c}) = {discriminant}"
+                ));
+                if result.exact_answer.is_some() {
+                    equations.push(format!(
+                        r"x = \frac{{-b \pm \sqrt{{D}}}}{{2 \cdot a}} = \frac{{{neg_b} \pm \sqrt{{{discriminant}}}}}{{{two_a}}}",
+                        neg_b = -i128::from(b),
+                        two_a = 2 * i128::from(a),
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    equations.push(match (&result.exact_answer, &result.answer) {
+        (Some(roots), _) => solution_set(roots.iter().map(render_root).collect()),
+        (None, Some(roots)) => solution_set(roots.iter().map(i64::to_string).collect()),
+        (None, None) => format!(
+            r"\text{{{}}}",
+            format!("{:?}", result.status).to_uppercase()
+        ),
+    });
+    Ok(equations.join("\n"))
+}
+
+pub(crate) fn solution_set(values: Vec<String>) -> String {
+    if values.is_empty() {
+        r"x \in \varnothing".into()
+    } else {
+        format!(r"x \in \{{{}\}}", values.join(", "))
+    }
+}
+
+fn render_root(root: &QuadraticRoot) -> String {
+    let numerator = render(&root_expression(root, 1));
+    if root.denominator == 1 {
+        numerator
+    } else {
+        format!(r"\frac{{{numerator}}}{{{}}}", root.denominator)
+    }
+}
+
+fn root_expression(root: &QuadraticRoot, denominator: i64) -> ExactExpression {
+    let terms = [
+        (root.numerator, 1),
+        (root.radical_coefficient, root.radicand),
+    ]
+    .into_iter()
+    .filter(|(coefficient, _)| *coefficient != 0)
+    .map(|(coefficient, radicand)| RadicalTerm {
+        coefficient: ExactRational::new(coefficient, denominator),
+        radicand,
+    })
+    .collect();
+    ExactExpression { terms }
+}
+
+fn polynomial(a: i64, b: i64, c: i64) -> String {
+    let mut output = String::new();
+    for (coefficient, variable) in [(a, "x^{2}"), (b, "x"), (c, "")] {
+        if coefficient == 0 {
+            continue;
+        }
+        if output.is_empty() {
+            if coefficient < 0 {
+                output.push('-');
+            }
+        } else {
+            output.push_str(if coefficient < 0 { " - " } else { " + " });
+        }
+        let magnitude = coefficient.unsigned_abs();
+        if magnitude != 1 || variable.is_empty() {
+            output.push_str(&magnitude.to_string());
+            if !variable.is_empty() {
+                output.push_str(r" \cdot ");
+            }
+        }
+        output.push_str(variable);
+    }
+    output
+}
+
+fn factor(root: i64) -> String {
+    match root.cmp(&0) {
+        std::cmp::Ordering::Equal => "(x)".into(),
+        std::cmp::Ordering::Less => format!("(x + {})", root.unsigned_abs()),
+        std::cmp::Ordering::Greater => format!("(x - {root})"),
+    }
+}
