@@ -14,6 +14,7 @@ mod formula_input;
 pub mod graph;
 mod notation;
 pub mod process;
+pub mod web;
 pub const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
 
 #[derive(Clone, Copy, Debug, ValueEnum, Deserialize, Serialize)]
@@ -66,6 +67,11 @@ pub struct Cli {
 }
 #[derive(Subcommand, Debug)]
 pub enum Command {
+    /// Open the local DSN browser workbench.
+    Serve {
+        #[arg(long, default_value_t = 8417)]
+        port: u16,
+    },
     Model {
         #[command(subcommand)]
         action: ModelAction,

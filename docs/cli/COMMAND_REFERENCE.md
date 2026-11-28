@@ -25,6 +25,7 @@
 | `solve TEXT` | 既存MIRP native solver/ReasonScript。結果・計画・SemanticStateを返す |
 | `solve --input-notation dsn EQUATION` | DSN 数式記法の二次方程式を同じソルバーで解き、解と途中式を表示する。[二次方程式の記法](#dsn-記法の二次方程式) |
 | `algebra EXPRESSION` | DSN の多項式を展開・簡約し、変数の代入、関数評価、2元1次連立方程式、総和、微積分を実行する。[代数式・関数・連立方程式の記法](#dsn-記法の代数式関数連立方程式) |
+| `serve [--port PORT]` | ローカルブラウザの数式入力画面を起動する。[数式ワークベンチ](#ブラウザの数式ワークベンチ) |
 | `compute FILE` | 平方根式の簡約・等値・大小比較、記述統計・分散・共分散・重み正規化・離散期待値・座標平面の幾何計算と全交点・単位付き古典物理計算・有限次元量子計算をKnowledgeから実行し、独立検算・説明・SemanticStateを返す。[入力と契約](EXACT_CALCULATIONS.md) |
 | `compute FILE --input-notation dsn` | 分数と平方根の有限和を簡約・検算し、同じ記法で表示する。[DSN 数式記法](EXACT_CALCULATIONS.md#dsn-数式記法) |
 | `compute FILE --dsn-output` | JSON入力の計算結果をDSN記法で表示する。統計、座標・ベクトル、物理量、行列・ブラケットを含む |
@@ -57,6 +58,18 @@ mathlang proof plan goal.dsn --input-notation dsn --format latex
 ```
 
 数式は標準出力に出る。`--output` を指定すると同じ内容を新規ファイルへ保存する。`verify` の `--output` は証拠ディレクトリを指定し、数式は標準出力から保存できる。数式出力に失敗すると診断を標準エラー出力に返す。`--quiet` は標準出力を抑制する。
+
+## ブラウザの数式ワークベンチ
+
+```sh
+cargo run --manifest-path cli/Cargo.toml --locked -- serve
+```
+
+表示された `http://127.0.0.1:8417/` をブラウザで開き、計算の種類を選んで DSN 数式を入力する。既存の `solve`、`algebra`、`compute` と同じ経路で計算・検算され、結果、途中式、描画可能な場合はグラフがページ内に表示される。グラフの点は既存の検算結果を参照する。途中式はソルバーの式変形や描画に使った標準形を表示する。
+
+サーバーはループバックで待ち受ける。`--port` でポートを変更でき、`Ctrl+C` で停止する。数式の描画には KaTeX を使い、読み込めない場合は LaTeX ソースを表示する。グラフはネット接続なしで描画できる。
+
+ループバック通信が可能な環境では、`cargo test --manifest-path cli/Cargo.toml --locked --test workbench -- --ignored` で HTTP 結合テストを実行できる。
 
 ## ブラウザでグラフを表示する
 

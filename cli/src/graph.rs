@@ -37,6 +37,22 @@ struct Point {
 }
 
 pub fn render(result: &Value) -> Result<String> {
+    render_graph(&data(result)?, false)
+}
+
+pub(crate) fn preview(result: &Value) -> Result<(String, Vec<String>)> {
+    let graph = data(result)?;
+    let labels = graph
+        .series
+        .iter()
+        .map(|series| match series {
+            Series::Polynomial { label, .. } | Series::Line { label, .. } => label.clone(),
+        })
+        .collect();
+    Ok((render_graph(&graph, true)?, labels))
+}
+
+fn data(result: &Value) -> Result<Graph> {
     let graph = if result.get("answer").is_some() {
         if result["verification"]["status"] != "VERIFIED" {
             return Err(Error::new(4, "graph requires a verified algebra result"));
@@ -47,10 +63,15 @@ pub fn render(result: &Value) -> Result<String> {
         let result = serde_json::from_value(result["result"].clone()).map_err(invalid_data)?;
         quadratic(result)?
     };
-    let data = serde_json::to_string(&graph)
+    Ok(graph)
+}
+
+fn render_graph(graph: &Graph, embedded: bool) -> Result<String> {
+    let data = serde_json::to_string(graph)
         .map_err(invalid_data)?
         .replace('<', r"\u003c");
     Ok(include_str!("graph_export.html")
+        .replace("{{layout}}", if embedded { "embedded" } else { "" })
         .replace("{{script}}", include_str!("graph_export.js"))
         .replace("{{data}}", &data))
 }

@@ -29,10 +29,13 @@
   .key.second { border-top-style: dashed; }
   .detail { color: #4b6275; display: block; font-size: .88rem; margin-top: .25rem; }
   .point { border-top: 1px solid #d5e0e8; margin-top: 1rem; padding-top: 1rem; }
+  .embedded main { padding: .75rem 1rem 1rem; }
+  .embedded header { margin-bottom: .65rem; }
+  .embedded h1 { display: none; }
   @media (max-width: 740px) { .layout { grid-template-columns: minmax(0, 1fr); } }
 </style>
 </head>
-<body>
+<body class="{{layout}}">
 <main>
   <header><h1 id="title">MathLang DSN グラフ</h1><p id="status"></p></header>
   <noscript>グラフを表示するには JavaScript を有効にしてください。</noscript>

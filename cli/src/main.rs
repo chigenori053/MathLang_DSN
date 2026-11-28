@@ -143,6 +143,15 @@ fn main() {
         }
     };
     let command = match cli.command {
+        Command::Serve { port } => {
+            let outcome =
+                Config::load(cli.config.as_deref()).and_then(|config| web::serve(port, config));
+            if let Err(error) = outcome {
+                eprintln!("{}", error.message);
+                std::process::exit(error.exit);
+            }
+            return;
+        }
         Command::Model { .. } => "model",
         Command::Verify { .. } => "verify",
         Command::Proof { .. } => "proof",

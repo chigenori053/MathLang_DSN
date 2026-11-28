@@ -153,6 +153,51 @@ fn run_algebra(source: &str, math_output: bool, e: &mut Value) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn compute_dsn(source: &str, e: &mut Value) -> Result<()> {
+    let (request, relation) = notation::parse_request(source)?;
+    run_compute(request, relation, true, e)
+}
+
+fn run_compute(
+    request: CalculationRequest,
+    relation: Option<notation::Comparison>,
+    render_math: bool,
+    e: &mut Value,
+) -> Result<()> {
+    request.validate().map_err(|e| Error::new(4, e))?;
+    let mut child = Process::new(std::env::current_exe().map_err(|e| Error::new(5, e))?);
+    // The request travels over stdin: large matrices exceed the per-argument argv limit.
+    child.args(["__compute-worker", "-"]);
+    let body = serde_json::to_vec(&request).map_err(|e| Error::new(9, e))?;
+    let output = crate::process::capture_with_input(
+        &mut child,
+        std::time::Duration::from_secs(300),
+        Some(body),
+    )?;
+    e["result"] = serde_json::from_slice(&output.stdout).map_err(|e| Error::new(5, e))?;
+    if !output.status.success() {
+        return Err(Error::new(
+            output
+                .status
+                .code()
+                .filter(|c| (2..=9).contains(c))
+                .unwrap_or(5),
+            format!("calculation failed: {}", e["result"]["diagnostic"]),
+        ));
+    }
+    if render_math {
+        let answer =
+            serde_json::from_value(e["result"]["answer"].clone()).map_err(|e| Error::new(9, e))?;
+        if let (Some(relation), CalculationAnswer::ExactComparison { comparison }) =
+            (relation, &answer)
+        {
+            e["result"]["relation_holds"] = json!(relation.holds(comparison.ordering.clone()));
+        }
+        e["result"]["dsn_notation"] = json!(calculation_display::render(&answer));
+    }
+    Ok(())
+}
+
 pub fn execute(cli: &Cli, config: &Config, format: Format, e: &mut Value) -> Result<()> {
     if matches!(format, Format::Graph)
         && !matches!(
@@ -187,6 +232,9 @@ pub fn execute(cli: &Cli, config: &Config, format: Format, e: &mut Value) -> Res
         ));
     }
     match &cli.command {
+        Command::Serve { .. } => {
+            return Err(Error::new(9, "serve runs outside the command envelope"))
+        }
         Command::Model { action } => {
             let (input, op) = match action {
                 ModelAction::Check { input } => (input, "check"),
@@ -376,38 +424,12 @@ pub fn execute(cli: &Cli, config: &Config, format: Format, e: &mut Value) -> Res
                     notation::parse_request(source)?
                 }
             };
-            request.validate().map_err(|e| Error::new(4, e))?;
-            let mut child = Process::new(std::env::current_exe().map_err(|e| Error::new(5, e))?);
-            // The request travels over stdin: large matrices exceed the per-argument argv limit.
-            child.args(["__compute-worker", "-"]);
-            let body = serde_json::to_vec(&request).map_err(|e| Error::new(9, e))?;
-            let output = crate::process::capture_with_input(
-                &mut child,
-                std::time::Duration::from_secs(300),
-                Some(body),
+            run_compute(
+                request,
+                relation,
+                *dsn_output || *input_notation == InputNotation::Dsn || format.math(),
+                e,
             )?;
-            e["result"] = serde_json::from_slice(&output.stdout).map_err(|e| Error::new(5, e))?;
-            if !output.status.success() {
-                return Err(Error::new(
-                    output
-                        .status
-                        .code()
-                        .filter(|c| (2..=9).contains(c))
-                        .unwrap_or(5),
-                    format!("calculation failed: {}", e["result"]["diagnostic"]),
-                ));
-            }
-            if *dsn_output || *input_notation == InputNotation::Dsn || format.math() {
-                let answer = serde_json::from_value(e["result"]["answer"].clone())
-                    .map_err(|e| Error::new(9, e))?;
-                if let (Some(relation), CalculationAnswer::ExactComparison { comparison }) =
-                    (relation, &answer)
-                {
-                    e["result"]["relation_holds"] =
-                        json!(relation.holds(comparison.ordering.clone()));
-                }
-                e["result"]["dsn_notation"] = json!(calculation_display::render(&answer));
-            }
         }
         Command::Knowledge { action } => match action {
             KnowledgeAction::Update { .. } => {
