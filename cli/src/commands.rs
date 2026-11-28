@@ -28,6 +28,15 @@ fn request(p: &Path) -> Result<Request> {
         })
     }
 }
+fn dsn_request(p: &Path) -> Result<Request> {
+    let bytes = fs::read(p).map_err(|e| Error::new(8, e))?;
+    let source = std::str::from_utf8(&bytes).map_err(|e| Error::new(2, e))?;
+    Ok(Request {
+        obligation: formula_input::obligation(source)?,
+        recipe: lean::Recipe::Auto,
+        refutation: false,
+    })
+}
 fn knowledge_units(p: &Path) -> Result<Vec<KnowledgeUnit>> {
     let v: Value = read(p)?;
     if v.is_array() {
@@ -162,19 +171,39 @@ pub fn execute(cli: &Cli, config: &Config, e: &mut Value) -> Result<()> {
                 _ => json!({"model":m,"content_hash":m.content_hash()}),
             };
         }
-        Command::Verify { input, knowledge } => {
-            verify(cli, config, e, input, knowledge.as_deref())?
-        }
+        Command::Verify {
+            input,
+            knowledge,
+            input_notation,
+        } => verify(
+            cli,
+            config,
+            e,
+            input,
+            knowledge.as_deref(),
+            *input_notation == InputNotation::Dsn,
+        )?,
         Command::Proof { action } => {
-            let (input, plan, knowledge, dsn_output) = match action {
+            let (input, plan, knowledge, dsn_output, dsn_input) = match action {
                 ProofAction::Plan {
                     input,
                     knowledge,
                     dsn_output,
-                } => (input, true, knowledge.as_deref(), *dsn_output),
-                ProofAction::Counterexample { input } => (input, false, None, false),
+                    input_notation,
+                } => (
+                    input,
+                    true,
+                    knowledge.as_deref(),
+                    *dsn_output,
+                    *input_notation == InputNotation::Dsn,
+                ),
+                ProofAction::Counterexample { input } => (input, false, None, false, false),
             };
-            let r = request(input)?;
+            let r = if dsn_input {
+                dsn_request(input)?
+            } else {
+                request(input)?
+            };
             validate(&r.obligation)?;
             set_obligation(e, &r.obligation);
             e["formal_status"] = json!(FormalStatus::Unknown);
@@ -184,6 +213,11 @@ pub fn execute(cli: &Cli, config: &Config, e: &mut Value) -> Result<()> {
             } else {
                 json!({"obligation":r.obligation,"candidates":counterexample::search_finite(&r.obligation,1000).map_err(resource_error)?,"note":"Candidates only; REFUTED requires verify with a checked whole-statement negation."})
             };
+            if dsn_input {
+                e["result"]["obligation"] = json!(r.obligation);
+                e["result"]["lean_statement"] =
+                    json!(lean::statement(&r.obligation, false).map_err(resource_error)?);
+            }
             if dsn_output {
                 let mut formulas: Vec<_> = r
                     .obligation
@@ -552,9 +586,13 @@ fn verify(
     e: &mut Value,
     input: &str,
     knowledge: Option<&Path>,
+    dsn_input: bool,
 ) -> Result<()> {
     let (space, knowledge_source) = knowledge_space(knowledge)?;
-    let cases = if input == "usm" {
+    let fixture_set = !dsn_input && input == "usm";
+    let cases = if dsn_input {
+        vec![dsn_request(Path::new(input))?]
+    } else if fixture_set {
         let mut c = fixtures::usm();
         c.extend(fixtures::auxiliary());
         c.into_iter()
@@ -596,7 +634,7 @@ fn verify(
     let outcome = (|| {
         let mut results = vec![];
         let mut failure_code = None;
-        let repeats = if input == "usm" { 3 } else { 1 };
+        let repeats = if fixture_set { 3 } else { 1 };
         for repeat in 0..repeats {
             for (i, r) in cases.iter().enumerate() {
                 let t = lean::translate(&r.obligation, r.recipe.clone(), r.refutation)

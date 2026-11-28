@@ -1,4 +1,5 @@
-//! Stage-four DSN algebra adapters for the bounded ReasonScript arithmetic.
+//! DSN algebra adapters for the bounded ReasonScript arithmetic.
+mod calculus;
 use crate::exact::ExactRational;
 use crate::intent::AlgebraExpression as Expr;
 use crate::pif::parser::parse_expression;
@@ -22,6 +23,13 @@ pub enum AlgebraAnswer {
     Polynomial {
         variable: Option<String>,
         coefficients: [ExactRational; 6],
+    },
+    Antiderivative {
+        variable: String,
+        coefficients: [ExactRational; 6],
+    },
+    CalculusValue {
+        value: ExactRational,
     },
     FunctionValue {
         name: String,
@@ -52,6 +60,9 @@ pub struct AlgebraResult {
 
 pub fn calculate(source: &str) -> Result<AlgebraResult, String> {
     let source = source.trim();
+    if let Some(result) = calculus::calculate(source) {
+        return result;
+    }
     let (answer, trace, method) = if let Some(body) = source.strip_prefix(CASES_START) {
         let end = body
             .find(CASES_END)
@@ -371,15 +382,30 @@ fn polynomial(
     names: &[String],
     bindings: &Bindings,
 ) -> Result<([Q; 6], Value), String> {
+    let (coefficients, source) = polynomial_request(expr, names, bindings)?;
+    let trace = execute(source)?;
+    verify_polynomial(&trace, &coefficients)?;
+    Ok((coefficients, trace))
+}
+
+fn polynomial_request(
+    expr: &Expr,
+    names: &[String],
+    bindings: &Bindings,
+) -> Result<([Q; 6], String), String> {
     let terms = evaluate(expr, names, bindings)?;
-    let coefficients: [Q; 6] =
+    let coefficients =
         std::array::from_fn(|i| terms.get(&[i as u8, 0]).cloned().unwrap_or_default());
     let mut nodes = Nodes::default();
     nodes.compile(expr, bindings)?;
-    let trace = execute(format!(
+    let source = format!(
         "Polynomial::PolyEvaluate({:?}, {:?}, {:?}, {:?})",
         nodes.kinds, nodes.values, nodes.lefts, nodes.rights
-    ))?;
+    );
+    Ok((coefficients, source))
+}
+
+fn verify_polynomial(trace: &Value, coefficients: &[Q; 6]) -> Result<(), String> {
     if trace["valid"] != true {
         return Err(bad());
     }
@@ -391,12 +417,12 @@ fn polynomial(
         serde_json::from_value(trace["coefficients"].clone()).map_err(|_| bad())?;
     if !powers
         .into_iter()
-        .zip(&coefficients)
+        .zip(coefficients)
         .all(|(n, q)| &Q::new(n.into(), denominator.into()) == q)
     {
         return Err(bad());
     }
-    Ok((coefficients, trace))
+    Ok(())
 }
 
 fn call(input: &str) -> Result<(String, &str), String> {

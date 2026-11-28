@@ -12,40 +12,20 @@ pub(crate) fn render_algebra(answer: &AlgebraAnswer) -> String {
         AlgebraAnswer::Polynomial {
             variable,
             coefficients,
+        } => render_algebra_polynomial(variable.as_deref().unwrap_or("x"), coefficients),
+        AlgebraAnswer::Antiderivative {
+            variable,
+            coefficients,
         } => {
-            let mut terms = String::new();
-            for (power, value) in coefficients.iter().enumerate().rev() {
-                if value.numerator == "0" {
-                    continue;
-                }
-                let coefficient = rational(value);
-                let (negative, magnitude) = coefficient
-                    .strip_prefix('-')
-                    .map_or((false, coefficient.as_str()), |s| (true, s));
-                if !terms.is_empty() {
-                    terms.push_str(if negative { " - " } else { " + " });
-                } else if negative {
-                    terms.push('-');
-                }
-                if power == 0 || magnitude != "1" {
-                    terms.push_str(magnitude);
-                    if power != 0 {
-                        terms.push_str(r" \cdot ");
-                    }
-                }
-                if power != 0 {
-                    terms.push_str(variable.as_deref().unwrap_or("x"));
-                    if power > 1 {
-                        terms.push_str(&format!("^{{{power}}}"));
-                    }
-                }
-            }
-            if terms.is_empty() {
-                "0".into()
+            let text = render_algebra_polynomial(variable, coefficients);
+            let constant = if variable == "C" { "C_0" } else { "C" };
+            if text == "0" {
+                constant.into()
             } else {
-                terms
+                format!("{text} + {constant}")
             }
         }
+        AlgebraAnswer::CalculusValue { value } => rational(value),
         AlgebraAnswer::FunctionValue {
             name,
             argument,
@@ -60,6 +40,42 @@ pub(crate) fn render_algebra(answer: &AlgebraAnswer) -> String {
             (SystemStatus::InfiniteSolutions, None) => r"\text{解は無限個}".into(),
             (_, None) => r"\varnothing".into(),
         },
+    }
+}
+
+fn render_algebra_polynomial(variable: &str, coefficients: &[ExactRational; 6]) -> String {
+    use crate::calculation_display::rational;
+    let mut terms = String::new();
+    for (power, value) in coefficients.iter().enumerate().rev() {
+        if value.numerator == "0" {
+            continue;
+        }
+        let coefficient = rational(value);
+        let (negative, magnitude) = coefficient
+            .strip_prefix('-')
+            .map_or((false, coefficient.as_str()), |s| (true, s));
+        if !terms.is_empty() {
+            terms.push_str(if negative { " - " } else { " + " });
+        } else if negative {
+            terms.push('-');
+        }
+        if power == 0 || magnitude != "1" {
+            terms.push_str(magnitude);
+            if power != 0 {
+                terms.push_str(r" \cdot ");
+            }
+        }
+        if power != 0 {
+            terms.push_str(variable);
+            if power > 1 {
+                terms.push_str(&format!("^{{{power}}}"));
+            }
+        }
+    }
+    if terms.is_empty() {
+        "0".into()
+    } else {
+        terms
     }
 }
 

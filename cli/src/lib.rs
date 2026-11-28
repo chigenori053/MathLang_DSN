@@ -9,6 +9,7 @@ use std::{
 mod calculation_display;
 pub mod commands;
 mod formula_display;
+mod formula_input;
 mod notation;
 pub mod process;
 pub const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
@@ -57,6 +58,9 @@ pub enum Command {
     },
     Verify {
         input: String,
+        /// Read a typed DSN proposition from a UTF-8 file.
+        #[arg(long, value_enum, default_value = "json")]
+        input_notation: InputNotation,
         /// Knowledge catalogue (KnowledgeUnit JSON array or single unit) used for the recorded
         /// retrieval plans. Defaults to the bundled legacy catalogue. Proof generation still uses
         /// the closed Lean recipe; retrieved Knowledge never changes a formal status.
@@ -91,7 +95,7 @@ pub enum Command {
         #[arg(long)]
         within: Option<String>,
     },
-    /// Normalize a DSN polynomial, evaluate a function, or solve a linear system.
+    /// Compute DSN polynomials, function values, linear systems, sums, and calculus.
     Algebra {
         expression: String,
     },
@@ -142,6 +146,9 @@ pub enum ModelAction {
 pub enum ProofAction {
     Plan {
         input: PathBuf,
+        /// Read a typed DSN proposition from a UTF-8 file.
+        #[arg(long, value_enum, default_value = "json")]
+        input_notation: InputNotation,
         /// Knowledge catalogue (KnowledgeUnit JSON array or single unit). Defaults to the bundled
         /// legacy catalogue; e.g. mirp/knowledge/usm_math_v0_1_1/catalogue/all_with_legacy.json.
         #[arg(long)]

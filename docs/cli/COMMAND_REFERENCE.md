@@ -9,10 +9,12 @@
 | `model inspect FILE` | モデル全内容、ID/revision/content_hashを表示 |
 | `model normalize FILE` | 型付き式の既存ir::normalizedを使用。定義、前提、invariant、全義務を正規化 |
 | `verify FILE [--knowledge CATALOGUE]` | 既存 `{obligation,recipe,refutation}` またはProofObligation単体。単体はAuto/非否定。Lean証明は閉じたレシピで生成し、指定Knowledge（既定legacy）による検索計画を `knowledge_plans.json`、Knowledgeの出所・revisionを `environment.json` に記録 |
+| `verify FILE --input-notation dsn` | DSN の命題を MathIR として型検査し、既存の Lean 検証を実行する |
 | `verify usm` | 既存usm + auxiliaryの9件を3回。全27結果を保持 |
 | `pipeline INPUT [--knowledge CATALOGUE] [--lean-isolation auto\|sealed\|linux-unsealed\|skip]` | 2段階の検証経路。INPUTは要求JSON、そのディレクトリ、または `usm`。段階1（DSN経路）で全件を判定し、計算可能な件だけを段階2（Lean）へ渡す。詳細は下記 |
 | `proof plan FILE [--knowledge CATALOGUE]` | 同じ義務入力。既定はlegacy Knowledge。`--knowledge` はKnowledgeUnit配列または単体で、legacyを置き換える（両方必要なら累積版 `all_with_legacy.json`）。既存dsn::plan、上限1000ノード |
 | `proof plan FILE --dsn-output` | 型検査済みの前提と目標をDSN記法で表示する。証明探索の結果はJSONで確認できる |
+| `proof plan FILE --input-notation dsn` | DSN の命題を型検査し、MathIR の義務、探索計画、Lean 命題を返す |
 | `proof counterexample FILE` | 既存有限探索、予算1000。候補と元の義務を保持。formal_status=UNKNOWN |
 | `knowledge inspect FILE` | KnowledgeUnit単体または配列。既存KnowledgeSpaceで依存・循環を検査。各unitの `formal_retrieval` と、結論形式別の件数 `summary.conclusion_formats` を表示 |
 | `knowledge impact FILE --revision N` | ModelRegistryの既存履歴revisionを選択し、各モデルの依存と現在失効している義務を表示 |
@@ -22,7 +24,7 @@
 | `evidence validate DIR` | 同じ読み取り専用検査。任意 `--obligation FILE`、`--registry FILE` |
 | `solve TEXT` | 既存MIRP native solver/ReasonScript。結果・計画・SemanticStateを返す |
 | `solve --input-notation dsn EQUATION` | DSN 数式記法の二次方程式を同じソルバーで解き、解と途中式を表示する。[二次方程式の記法](#dsn-記法の二次方程式) |
-| `algebra EXPRESSION` | DSN の多項式を展開・簡約し、変数の代入、関数評価、2元1次連立方程式の解法を実行する。[代数式・関数・連立方程式の記法](#dsn-記法の代数式関数連立方程式) |
+| `algebra EXPRESSION` | DSN の多項式を展開・簡約し、変数の代入、関数評価、2元1次連立方程式、総和、微積分を実行する。[代数式・関数・連立方程式の記法](#dsn-記法の代数式関数連立方程式) |
 | `compute FILE` | 平方根式の簡約・等値・大小比較、記述統計・分散・共分散・重み正規化・離散期待値・座標平面の幾何計算と全交点・単位付き古典物理計算・有限次元量子計算をKnowledgeから実行し、独立検算・説明・SemanticStateを返す。[入力と契約](EXACT_CALCULATIONS.md) |
 | `compute FILE --input-notation dsn` | 分数と平方根の有限和を簡約・検算し、同じ記法で表示する。[DSN 数式記法](EXACT_CALCULATIONS.md#dsn-数式記法) |
 | `compute FILE --dsn-output` | JSON入力の計算結果をDSN記法で表示する。統計、座標・ベクトル、物理量、行列・ブラケットを含む |
@@ -84,7 +86,7 @@ mathlang solve --input-notation dsn '\frac{x^{2}}{2}-1=0' \
 | 4 | 多変数・高次式・関数・連立方程式のDSN入力 | 変数・関数の宣言、式の優先順位、定義域を仕様化し、対応する実行器に接続する |
 | 5 | 総和・微積分・量化式のDSN入力 | 束縛変数の範囲を定める。まず既存の有理係数多項式の微積分とMathIRの量化式を対象にする |
 
-段階1〜4を実装済み。段階4の範囲は下記の多項式・関数・2元1次連立方程式。段階5では総和・微積分・量化式のDSN入力を追加する。
+段階1〜5を実装済み。段階4は次節の多項式・関数・2元1次連立方程式を対象とする。段階5の計算範囲と束縛規則は [総和・微積分・量化式](#dsn-記法の総和微積分量化式) を参照。
 
 ## DSN 記法の代数式・関数・連立方程式
 
@@ -101,6 +103,29 @@ mathlang solve --input-notation dsn '\begin{cases} 2u+v=3 \\ u-v=1 \end{cases}'
 - **連立方程式**。`\begin{cases} ... \\ ... \end{cases}` に1次方程式を2本書く。変数は式中の名前から決まり、語順を指定する場合や式に現れない変数を宣言する場合は `\mid u,v` を末尾に付ける。名前が `x`、`y` の一方だけ現れる場合や変数が現れない場合は `x,y` を使う。各式の分母を払った整数の係数・定数は絶対値10,000まで。`JSolveSystem` で解を求め、代入と階数の検査で一意解・解なし・無限個を確認する。`algebra` でも同じ記法で実行できる。
 
 多項式計算は、`PolyEvaluate` の最大64ノードと、共通分母・係数の絶対値1,000,000の範囲で実行する。`--format text` は DSN 表記を出力し、`--format json` は `result.answer` に厳密値、`result.verification` に検算結果、`result.trace` に ReasonScript の実行記録を返す。高次式の機能は展開・簡約・代入・関数評価を対象とする。
+
+## DSN 記法の総和・微積分・量化式
+
+```sh
+mathlang algebra '\sum_{i=1}^{4}{i^{2}}'
+mathlang algebra '\frac{d}{dt}{\frac{t^{5}}{2}-3t^{2}}'
+mathlang algebra '\int_0^1 x^{2}\,dx'
+mathlang algebra '\int{4t^{3}+\frac{1}{2}}\,dt'
+```
+
+- **総和**。`\sum_{i=a}^{b}{式}` の添字 `i` は総和本体で有効。上下限は外側の環境で評価し、整数かつ両端を含む。上限が下限を下回れば空和として `0` を返す。最大4096項、被加数は5次までの有理係数多項式。`PolyEvaluate` で検算した係数を使う逐次和を、整数のべき乗和から独立に検算する。
+- **微分・積分**。`\frac{d}{dt}{式}`、`\int_{a}^{b}{式}\,dt`、`\int{式}\,dt` の `t` は本体で有効。定積分の上下限は外側の環境で評価する有理定数で、逆順の積分は符号付き。被微分式は5次、被積分式は4次まで。`PolyDifferentiate` と `PolyIntegrate` の戻り値を厳密な有理数演算で検算し、不定積分には積分定数を表示する。
+- **外側の変数**。各演算全体の末尾に `\mid a=1,b=2` のように有理定数を代入できる。束縛名と同じ名前への外側の代入や、未束縛の名前は入力エラーになる。本体の外側には添字や微積分変数の束縛が及ばない。
+
+```sh
+printf '%s\n' '\forall x : \mathbb{Z}, \exists y : \mathbb{Z}, {x+1=y}' > goal.dsn
+mathlang proof plan goal.dsn --input-notation dsn --format json
+mathlang verify goal.dsn --input-notation dsn --output ./evidence/dsn-goal --format json
+```
+
+- **量化式**。`\forall x : \mathbb{Z}, P`、`\exists x \in \mathbb{Q}, P` の形で、束縛変数と型を宣言する。型は `\mathbb{N}`、`\mathbb{Z}`、`\mathbb{Q}`、`\mathbb{R}`、`\mathbb{C}`。型を省略した変数、自由変数、同じ有効範囲での名前の再宣言は入力エラーになる。
+- **範囲と型**。本体を `{P}` で囲むと閉じ括弧で束縛が終わる。囲まない場合は命題全体または外側のグループの末尾まで有効。`\neg`、`\land`、`\lor`、`\implies` の順に結合が強い。比較には `=`、`\ne`、`<`、`>`、`\le`、`\ge` を使う。比較内の変数は同じ型を持ち、乗除算や順序、ゼロ除算の前提は既存の MathIR の規則に従う。`\mathbb{N}` の減算は0で下限を取る。
+- **検証**。型検査を通った命題は `proof plan` の `result.obligation` と `result.lean_statement` に入る。`verify` は既存の Lean 検証と証拠保存を実行し、証明結果は既存の `formal_status` に従う。
 
 ## pipeline：DSN経路 → Lean
 

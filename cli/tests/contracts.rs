@@ -610,6 +610,143 @@ fn dsn_solve_verifies_linear_system_roots_and_classifies_degenerate_cases() {
 }
 
 #[test]
+fn dsn_calculus_reuses_verified_polynomials_for_sums_derivatives_and_integrals() {
+    for (input, output, operation) in [
+        (r"\sum_{i=1}^{4}{i^{2}}", "30", "SUM"),
+        (r"\sum_{i=-2}^{2}{i^{4}+i^{3}}", "34", "SUM"),
+        (r"\sum_{i=3}^{2}{i}", "0", "SUM"),
+        (r"\sum_{i=a}^{b}{\frac{i}{2}+c}\mid a=1,b=3,c=2", "9", "SUM"),
+        (
+            r"\frac{d}{dt}{\frac{t^{5}}{2}-3t^{2}+a}\mid a=2",
+            r"\frac{5}{2} \cdot t^{4} - 6 \cdot t",
+            "DIFFERENTIATE",
+        ),
+        (r"\int_0^1 x^{2}\,dx", r"\frac{1}{3}", "DEFINITE_INTEGRAL"),
+        (
+            r"\int_{\frac{1}{2}}^{-1}{t^{2}}\,dt",
+            r"-\frac{3}{8}",
+            "DEFINITE_INTEGRAL",
+        ),
+        (
+            r"\int{4t^{3}+\frac{1}{2}}\,dt",
+            r"t^{4} + \frac{1}{2} \cdot t + C",
+            "ANTIDERIVATIVE",
+        ),
+        (r"\int{0}\,dC", "C_0", "ANTIDERIVATIVE"),
+    ] {
+        let response = run(&["algebra", input], 0);
+        let result = &response["result"];
+        assert_eq!(result["verification"]["status"], "VERIFIED");
+        assert_eq!(result["trace"]["operation"], operation);
+        assert_eq!(result["trace"]["polynomial"]["valid"], true);
+        assert_eq!(result["dsn_notation"], output);
+        if operation == "DIFFERENTIATE"
+            || operation.ends_with("INTEGRAL")
+            || operation == "ANTIDERIVATIVE"
+        {
+            let rule = if operation == "DIFFERENTIATE" { 17 } else { 18 };
+            assert_eq!(
+                result["trace"]["polynomial"]["ruos"]
+                    .as_array()
+                    .unwrap()
+                    .last()
+                    .unwrap()["source_ru"],
+                rule
+            );
+        }
+    }
+    for (input, exit) in [
+        (r"\sum_{i=i}^{3}{i}", 4),
+        (r"\sum_{i=1}^{3}{i+b}", 4),
+        (r"\sum_{i=1}^{3}{i}\mid i=2", 4),
+        (r"\sum_{i=\frac{1}{2}}^{3}{i}", 4),
+        (r"\sum_{i=0}^{4096}{i}", 6),
+        (r"\int_{0}^{x}{x}\,dx", 4),
+        (r"\int{x^{5}}\,dx", 4),
+        (r"\int_{0}^{1}{x}", 2),
+        (r"\frac{d}{dt}{x^{2}}", 4),
+    ] {
+        run(&["algebra", input], exit);
+    }
+}
+
+#[test]
+fn dsn_quantifiers_build_closed_typed_mathir_and_respect_scope() {
+    let directory = temp();
+    let input = directory.join("goal.dsn");
+    let file = input.to_str().unwrap();
+    let args = [
+        "proof",
+        "plan",
+        file,
+        "--input-notation",
+        "dsn",
+        "--dsn-output",
+    ];
+    fs::write(
+        &input,
+        r"\forall x : \mathbb{Z}, \exists y \in \mathbb{Z}, { (x+1)=y }",
+    )
+    .unwrap();
+    let result = run(&args, 0);
+    assert_eq!(result["formal_status"], "UNKNOWN");
+    let result = &result["result"];
+    assert_eq!(result["obligation"]["goal"]["ForAll"][0], "x");
+    assert_eq!(result["obligation"]["goal"]["ForAll"][2]["Exists"][0], "y");
+    assert!(result["lean_statement"]
+        .as_str()
+        .unwrap()
+        .contains("∃ (v_y : ℤ)"));
+    assert!(result["dsn_notation"]
+        .as_str()
+        .unwrap()
+        .contains(r"\exists"));
+    fs::write(
+        &input,
+        r"0=0 \land \forall x : \mathbb{Q}, x\ne 0 \implies \frac{x}{x}=1",
+    )
+    .unwrap();
+    let result = run(&args, 0);
+    assert!(
+        result["result"]["obligation"]["goal"]["LogicalAnd"][1]["ForAll"][2]
+            .get("Implies")
+            .is_some()
+    );
+    fs::write(
+        &input,
+        r"\forall x : \mathbb{Z}, {x=x} \land \exists x : \mathbb{Z}, {x=1}",
+    )
+    .unwrap();
+    run(&args, 0);
+    for source in [
+        r"\forall x : \mathbb{Z}, {x=x} \land x=x",
+        r"\forall x : \mathbb{Z}, \exists x : \mathbb{Z}, x=x",
+        r"\forall x : \mathbb{Z}, \exists y : \mathbb{Q}, x=y",
+        r"\forall x : \mathbb{Q}, \frac{x}{x}=1",
+        r"\forall x : \mathbb{C}, x<x",
+    ] {
+        fs::write(&input, source).unwrap();
+        run(&args, 3);
+    }
+    fs::write(&input, r"\forall x : \mathbb{Z}, {x=x").unwrap();
+    run(&args, 2);
+    let output = directory.join("evidence");
+    run(
+        &[
+            "verify",
+            file,
+            "--input-notation",
+            "dsn",
+            "--output",
+            output.to_str().unwrap(),
+        ],
+        2,
+    );
+    assert!(!output.exists());
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn rational_statistics_and_radical_operations_have_cli_evidence() {
     let fixtures = std::path::Path::new(mathlang_cli::ROOT).join("mirp/fixtures/calculation");
     for (file, id, kind) in [
