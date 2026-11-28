@@ -39,6 +39,11 @@
       document.getElementById("points").append(item);
     }
   }
+  if (graph.interval) {
+    const [lower, upper] = graph.interval.labels;
+    document.getElementById("interval-panel").hidden = false;
+    document.getElementById("interval-limits").textContent = `下限 ${lower} → 上限 ${upper}`;
+  }
 
   function valueAt(coefficients, x) {
     return coefficients.reduceRight((value, coefficient) => value * x + coefficient, 0);
@@ -104,6 +109,7 @@
 
   function initialBounds() {
     const xs = graph.points.map(point => point.coordinates[0]);
+    if (graph.interval) xs.push(...graph.interval.coordinates);
     const ys = graph.points.map(point => point.coordinates[1]);
     for (const series of graph.series) {
       if (series.kind !== "line") continue;
@@ -193,6 +199,16 @@
     ctx.beginPath();
     ctx.rect(left, top, right - left, bottom - top);
     ctx.clip();
+    if (graph.interval) {
+      const [a, b] = graph.interval.coordinates.map(X);
+      ctx.fillStyle = "rgba(255, 197, 121, .14)";
+      ctx.fillRect(Math.min(a, b), top, Math.abs(b - a), bottom - top);
+      ctx.strokeStyle = "#ffc579";
+      ctx.setLineDash([5, 4]);
+      line(a, top, a, bottom);
+      if (b !== a) line(b, top, b, bottom);
+      ctx.setLineDash([]);
+    }
     ctx.strokeStyle = "#8ba2b4";
     line(X(0), top, X(0), bottom);
     line(left, Y(0), right, Y(0));

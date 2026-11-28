@@ -1,7 +1,7 @@
 use crate::{Error, Result};
 use mathlang_mirp::{
     algebra::{
-        scientific::{Derivative, Expr, Number, Scientific},
+        scientific::{Derivative, Expr, Integral, Number, Scientific},
         AlgebraAnswer, SystemStatus,
     },
     exact::ExactRational,
@@ -17,6 +17,14 @@ struct Graph {
     series: Vec<Series>,
     points: Vec<Point>,
     status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    interval: Option<Interval>,
+}
+
+#[derive(Serialize)]
+struct Interval {
+    coordinates: [f64; 2],
+    labels: [String; 2],
 }
 
 #[derive(Serialize)]
@@ -67,8 +75,10 @@ fn data(result: &Value) -> Result<Graph> {
     let graph = if result.get("answer").is_some() {
         if result["verification"]["status"] != "VERIFIED"
             && result["answer"]["kind"] != "SCIENTIFIC"
-            && !(result["answer"]["kind"] == "SCIENTIFIC_DERIVATIVE"
-                && result["verification"]["status"] == "EXACT")
+            && !(matches!(
+                result["answer"]["kind"].as_str(),
+                Some("SCIENTIFIC_DERIVATIVE" | "SCIENTIFIC_INTEGRAL")
+            ) && result["verification"]["status"] == "EXACT")
         {
             return Err(Error::new(4, "graph requires a verified algebra result"));
         }
@@ -142,6 +152,7 @@ fn curve(
         }],
         points,
         status,
+        interval: None,
     }
 }
 
@@ -216,6 +227,7 @@ fn algebra(answer: AlgebraAnswer, trace: &Value) -> Result<Graph> {
     match answer {
         AlgebraAnswer::Scientific { result } => scientific(result),
         AlgebraAnswer::ScientificDerivative { result } => Ok(derivative(*result)),
+        AlgebraAnswer::ScientificIntegral { result } => Ok(integral(*result)),
         AlgebraAnswer::Polynomial {
             variable,
             coefficients,
@@ -291,6 +303,7 @@ fn algebra(answer: AlgebraAnswer, trace: &Value) -> Result<Graph> {
                 axes: variables,
                 series,
                 points,
+                interval: None,
                 status: match status {
                     SystemStatus::Solved => "一意解",
                     SystemStatus::InfiniteSolutions => "無限個の解",
@@ -336,6 +349,7 @@ fn scientific(result: Scientific) -> Result<Graph> {
             "関数値を点で表示"
         },
         points,
+        interval: None,
     })
 }
 
@@ -366,6 +380,38 @@ fn derivative(result: Derivative) -> Graph {
         ],
         points: vec![],
         status: "実線は元の関数、破線は導関数",
+        interval: None,
+    }
+}
+
+fn integral(result: Integral) -> Graph {
+    let label = format!(
+        "f({}) = {}",
+        result.variable,
+        crate::notation::scientific_expr(&result.integrand, false)
+    );
+    let interval = result.definite.map(|definite| Interval {
+        coordinates: definite.coordinates,
+        labels: definite
+            .bounds
+            .each_ref()
+            .map(|bound| crate::notation::scientific_expr(bound, false)),
+    });
+    Graph {
+        title: "被積分関数のグラフ",
+        axes: [result.variable, "y".into()],
+        series: vec![Series::Scientific {
+            label,
+            expression: result.integrand,
+            domain: None,
+        }],
+        points: vec![],
+        status: if interval.is_some() {
+            "着色部分は定積分の範囲"
+        } else {
+            "被積分関数を描画"
+        },
+        interval,
     }
 }
 

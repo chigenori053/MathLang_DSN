@@ -111,6 +111,18 @@ mathlang algebra '\frac{d}{dx}{\exp(x)\cos(x)}' --format graph --output derivati
 
 対象は一変数の実数値関数の一階微分。積・商・合成およびべき乗の微分則を適用し、変数を指数に含むべき乗では正の底を使う。記号微分の結果は JSON で `verification.status = "EXACT"`、途中式は `answer.result.steps` を参照する。多項式の微分と積分には既存の有理数計算を使う。
 
+## 三角関数・指数関数・対数関数の積分
+
+`\int{式}\,dx` と `\int_{下限}^{上限}{式}\,dx` で一変数の不定積分と定積分を入力できる。`sin`、`cos`、`tan`、`exp`、`ln`、`log` の引数が `ax+b`（係数は有理数）の場合に対応する。定数・べき乗との和や差、有理定数による乗除、`e^{ax+b}` と正の有理数を底とする指数関数も扱う。
+
+```sh
+mathlang algebra '\int_{0}^{\pi}{\sin(x)}\,dx'
+mathlang algebra '\int{\ln(x)}\,dx'
+mathlang algebra '\int_{0}^{1}{\exp(x)}\,dx' --format graph --output integral.html
+```
+
+定積分では有理数、円周率の有理数倍、`e` を端点に使える。例えば `∫₀^π sin(x) dx = 2`、`∫₀¹ exp(x) dx = e−1`。逆順では符号付きの結果を返す。原始関数への端点代入を途中式に表示し、ワークベンチのグラフでは被積分関数と定積分の範囲を示す。定積分は区間全体で被積分関数が定義される場合を扱い、対数の非正の引数や `tan` の極を含む区間には診断を返す。一般の積や広義積分は対象外。
+
 ## ブラウザでグラフを表示する
 
 `--format graph` で座標グラフを含む HTML を生成する。保存したファイルを JavaScript が有効なブラウザで開くと、ネット接続なしでグラフを表示・拡大・縮小できる。

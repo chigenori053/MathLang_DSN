@@ -751,6 +751,87 @@ fn dsn_differentiates_scientific_functions_symbolically() {
 }
 
 #[test]
+fn dsn_integrates_scientific_functions_exactly() {
+    for (input, expected) in [
+        (r"\int_{0}^{\pi}{\sin(x)}\,dx", "2"),
+        (r"\int_{\pi}^{0}{\sin(x)}\,dx", "-2"),
+        (r"\int_{0}^{\pi/4}{\cos(2x)}\,dx", r"\frac{1}{2}"),
+        (r"\int_{1}^{e}{\ln(x)}\,dx", "1"),
+        (r"\int_{0}^{1}{\exp(x)}\,dx", r"(\mathrm{e} - 1)"),
+        (r"\int_{0}^{1}{e^{x}}\,dx", r"(\mathrm{e} - 1)"),
+        (r"\int_{2}^{2}{\log(x)}\,dx", "0"),
+        (r"\int_{0}^{\pi/2}{\sin(a t)+\cos(a t)}\,dt\mid a=2", "1"),
+        (r"\int_{0}^{1}{\exp(0x)+x^{2}}\,dx", r"\frac{4}{3}"),
+    ] {
+        let response = run(&["algebra", input], 0);
+        let result = &response["result"];
+        assert_eq!(result["verification"]["status"], "EXACT", "{input}");
+        assert_eq!(result["trace"]["operation"], "DEFINITE_INTEGRAL");
+        let notation = result["dsn_notation"].as_str().unwrap();
+        assert!(
+            notation
+                .lines()
+                .last()
+                .unwrap()
+                .ends_with(&format!(" = {expected}")),
+            "{input}: {notation}"
+        );
+        assert!(notation.contains(r"\right]_"));
+    }
+    for (input, rule, primitive) in [
+        (
+            r"\int{\tan(x)}\,dx",
+            "trigonometric",
+            r"\frac{-(\ln((\cos(x))^{2}))}{2}",
+        ),
+        (r"\int{\ln(x)}\,dx", "parts", r"((x \cdot \ln(x)) - x)"),
+        (r"\int{2^{x}}\,dx", "exponential", r"\frac{(2)^{x}}{\ln(2)}"),
+        (
+            r"\int{3\cos(2t)+\exp(-t)}\,dt",
+            "linear",
+            r"((3 \cdot (\frac{1}{2} \cdot \sin((2 \cdot t)))) + -(\exp(-(t))))",
+        ),
+    ] {
+        let response = run(&["algebra", input], 0);
+        let result = &response["result"];
+        assert_eq!(result["trace"]["operation"], "ANTIDERIVATIVE");
+        let answer = &result["answer"]["result"];
+        assert!(answer["definite"].is_null());
+        assert_eq!(
+            answer["steps"].as_array().unwrap().last().unwrap()["rule"],
+            rule
+        );
+        assert!(result["dsn_notation"]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!(" = {primitive} + C")));
+    }
+    let tangent = run(&["algebra", r"\int_{0}^{\pi/4}{\tan(x)}\,dx"], 0);
+    assert_eq!(tangent["result"]["verification"]["status"], "EXACT");
+    assert!(tangent["result"]["dsn_notation"]
+        .as_str()
+        .unwrap()
+        .ends_with(r"\frac{-(\ln(\frac{1}{2}))}{2}"));
+    for (input, message) in [
+        (r"\int_{0}^{\pi}{\tan(x)}\,dx", "tangent pole"),
+        (r"\int_{\pi/2}^{\pi}{\tan(x)}\,dx", "tangent pole"),
+        (r"\int_{0}^{1}{\ln(x)}\,dx", "positive argument"),
+        (r"\int_{1}^{-1}{\log(x)}\,dx", "positive argument"),
+        (r"\int{\exp(x^{2})}\,dx", "unsupported exact integral"),
+        (r"\int{\sin(y)}\,dx", "unbound variable"),
+    ] {
+        let response = run(&["algebra", input], 4);
+        assert!(
+            response["result"]["diagnostic"]
+                .as_str()
+                .unwrap()
+                .contains(message),
+            "{response}"
+        );
+    }
+}
+
+#[test]
 fn dsn_quantifiers_build_closed_typed_mathir_and_respect_scope() {
     let directory = temp();
     let input = directory.join("goal.dsn");

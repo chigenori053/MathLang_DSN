@@ -70,11 +70,11 @@ pub(in crate::algebra) fn differentiate(
 use Expr::*;
 type Binary = fn(Box<Expr>, Box<Expr>) -> Expr;
 
-fn binary(op: Binary, a: Expr, b: Expr) -> Expr {
+pub(super) fn binary(op: Binary, a: Expr, b: Expr) -> Expr {
     op(Box::new(a), Box::new(b))
 }
 
-fn neg(a: Expr) -> Expr {
+pub(super) fn neg(a: Expr) -> Expr {
     match a {
         Integer(n) if n != i64::MIN => Integer(-n),
         Neg(a) => *a,
@@ -82,14 +82,14 @@ fn neg(a: Expr) -> Expr {
     }
 }
 
-fn add(a: Expr, b: Expr) -> Expr {
+pub(super) fn add(a: Expr, b: Expr) -> Expr {
     match (a, b) {
         (Integer(0), a) | (a, Integer(0)) => a,
         (a, b) => binary(Add, a, b),
     }
 }
 
-fn sub(a: Expr, b: Expr) -> Expr {
+pub(super) fn sub(a: Expr, b: Expr) -> Expr {
     match (a, b) {
         (a, Integer(0)) => a,
         (Integer(0), b) => neg(b),
@@ -98,7 +98,7 @@ fn sub(a: Expr, b: Expr) -> Expr {
     }
 }
 
-fn mul(a: Expr, b: Expr) -> Expr {
+pub(super) fn mul(a: Expr, b: Expr) -> Expr {
     match (a, b) {
         (Integer(0), _) | (_, Integer(0)) => Integer(0),
         (Integer(1), a) | (a, Integer(1)) => a,
@@ -107,7 +107,7 @@ fn mul(a: Expr, b: Expr) -> Expr {
     }
 }
 
-fn div(a: Expr, b: Expr) -> Expr {
+pub(super) fn div(a: Expr, b: Expr) -> Expr {
     match (a, b) {
         (Integer(0), _) => Integer(0),
         (a, Integer(1)) => a,
@@ -115,7 +115,7 @@ fn div(a: Expr, b: Expr) -> Expr {
     }
 }
 
-fn pow(a: Expr, b: Expr) -> Expr {
+pub(super) fn pow(a: Expr, b: Expr) -> Expr {
     match (a, b) {
         (_, Integer(0)) => Integer(1),
         (a, Integer(1)) => a,
@@ -123,7 +123,7 @@ fn pow(a: Expr, b: Expr) -> Expr {
     }
 }
 
-fn depends_on_variable(expr: &Expr) -> bool {
+pub(super) fn depends_on_variable(expr: &Expr) -> bool {
     match expr {
         Variable(_) => true,
         Neg(a) | Sqrt(a) | Sin(a) | Cos(a) | Tan(a) | Exp(a) | Ln(a) | Log(a) => {
@@ -136,7 +136,7 @@ fn depends_on_variable(expr: &Expr) -> bool {
     }
 }
 
-fn charge(expr: &Expr, depth: usize, budget: &mut usize) -> Result<(), String> {
+pub(super) fn charge(expr: &Expr, depth: usize, budget: &mut usize) -> Result<(), String> {
     if depth > 48 || *budget == 0 {
         return Err("RESOURCE_LIMIT: symbolic derivative or its steps are too large".into());
     }

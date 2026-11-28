@@ -1,6 +1,9 @@
 mod derivative;
+mod integral;
 pub(super) use derivative::differentiate;
 pub use derivative::{Derivative, DerivativeRule};
+pub(super) use integral::integrate;
+pub use integral::{Integral, IntegralRule};
 
 use super::{call, invalid, name, syntax, AlgebraAnswer, AlgebraResult, Bindings, Q};
 use crate::exact::{ExactExpression, ExactOrdering, ExactRational, RadicalTerm};
@@ -10,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeSet;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", content = "args", rename_all = "snake_case")]
 pub enum Expr {
     Integer(i64),
@@ -78,11 +81,7 @@ pub fn uses_scientific(source: &str) -> bool {
     uses_scientific_unless_bound(source, |word| explicit_variable(source, word))
 }
 
-pub(super) fn uses_scientific_in_derivative(
-    source: &str,
-    variable: &str,
-    bindings: &Bindings,
-) -> bool {
+pub(super) fn uses_scientific_in_scope(source: &str, variable: &str, bindings: &Bindings) -> bool {
     uses_scientific_unless_bound(source, |word| {
         word == variable || bindings.contains_key(word)
     })

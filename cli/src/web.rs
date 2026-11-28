@@ -199,7 +199,10 @@ fn calculate(input: Input, config: &Config) -> Result<Value> {
             Ok((html, labels)) => {
                 graph_html = Some(html);
                 if result_data.get("answer").is_some()
-                    && result_data["answer"]["kind"] != "SCIENTIFIC_DERIVATIVE"
+                    && !matches!(
+                        result_data["answer"]["kind"].as_str(),
+                        Some("SCIENTIFIC_DERIVATIVE" | "SCIENTIFIC_INTEGRAL")
+                    )
                 {
                     normalized = labels;
                 }
@@ -221,6 +224,9 @@ fn calculate(input: Input, config: &Config) -> Result<Value> {
         ) {
             (Some("VERIFIED"), _) | (_, Some("COMPLETE")) => "検算済み",
             (Some("APPROXIMATE"), _) => "近似値",
+            (Some("EXACT"), _) if result_data["answer"]["kind"] == "SCIENTIFIC_INTEGRAL" => {
+                "厳密な積分結果"
+            }
             (Some("EXACT"), _) => "厳密な導関数",
             (Some("SYMBOLIC"), _) => "関数式",
             (Some("UNKNOWN"), _) => "等式の厳密判定なし",

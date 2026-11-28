@@ -1,6 +1,7 @@
 use crate::{Error, Result};
 use mathlang_mirp::algebra::scientific::{
-    Derivative, DerivativeRule, Expr as ScientificExpr, NamedConstant, Scientific,
+    Derivative, DerivativeRule, Expr as ScientificExpr, Integral, IntegralRule, NamedConstant,
+    Scientific,
 };
 use mathlang_mirp::algebra::{AlgebraAnswer, SystemStatus};
 use mathlang_mirp::calculation::CalculationRequest;
@@ -26,6 +27,7 @@ pub(crate) fn render_algebra(answer: &AlgebraAnswer, math_output: bool) -> Strin
     match answer {
         AlgebraAnswer::Scientific { result } => render_scientific(result),
         AlgebraAnswer::ScientificDerivative { result } => render_derivative(result),
+        AlgebraAnswer::ScientificIntegral { result } => render_integral(result),
         AlgebraAnswer::Polynomial {
             variable,
             coefficients,
@@ -109,6 +111,51 @@ fn render_derivative(result: &Derivative) -> String {
         "f'({variable}) = {}",
         scientific_expr(&result.derivative, true)
     ));
+    rows.join("\n")
+}
+
+fn render_integral(result: &Integral) -> String {
+    let expr = |expression: &ScientificExpr| scientific_expr(expression, true);
+    let variable = expr(&ScientificExpr::Variable(result.variable.clone()));
+    let mut rows: Vec<_> = result
+        .steps
+        .iter()
+        .map(|step| {
+            let rule = match step.rule {
+                IntegralRule::Constant => "定数の積分",
+                IntegralRule::Linear => "積分の線形性",
+                IntegralRule::ConstantFactor => "定数倍の積分",
+                IntegralRule::Power => "べき乗の積分",
+                IntegralRule::Trigonometric => "三角関数の積分・置換",
+                IntegralRule::Exponential => "指数関数の積分・置換",
+                IntegralRule::Parts => "部分積分・置換",
+            };
+            format!(
+                r"\frac{{d}}{{d{variable}}}\left[{}\right] = {}\quad\text{{{rule}}}",
+                expr(&step.primitive),
+                expr(&step.integrand)
+            )
+        })
+        .collect();
+    let integrand = expr(&result.integrand);
+    let primitive = expr(&result.primitive);
+    if let Some(definite) = &result.definite {
+        let [lower, upper] = definite.bounds.each_ref().map(expr);
+        let [a, b] = definite.evaluations.each_ref().map(expr);
+        rows.push(format!(r"\left[{primitive}\right]_{{{lower}}}^{{{upper}}} = \left({b}\right) - \left({a}\right)"));
+        rows.push(format!(
+            r"\int_{{{lower}}}^{{{upper}}} {integrand}\,d{variable} = {}",
+            expr(&definite.value)
+        ));
+    } else {
+        let constant = if result.variable == "C" { "C_0" } else { "C" };
+        let primitive = if matches!(&result.primitive, ScientificExpr::Integer(0)) {
+            constant.into()
+        } else {
+            format!("{primitive} + {constant}")
+        };
+        rows.push(format!(r"\int {integrand}\,d{variable} = {primitive}"));
+    }
     rows.join("\n")
 }
 

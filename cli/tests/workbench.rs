@@ -159,6 +159,32 @@ fn workbench_reuses_all_three_calculation_paths_and_checks_request_origin() {
     assert_eq!(series[1]["domain"], series[0]["expression"]);
     assert!(series[1]["label"].as_str().unwrap().starts_with("f'(x) = "));
 
+    let (code, definite) = post("algebra", r"\int_{\pi}^{0}{\sin(t)}\,dt", origin);
+    assert_eq!(code, 200);
+    assert_eq!(definite["status"], "厳密な積分結果");
+    assert!(definite["answer"].as_str().unwrap().ends_with("= -2"));
+    assert!(definite["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row.as_str().unwrap().contains(r"\right]_")));
+    let graph = definite["graph"].as_str().unwrap();
+    assert!(graph.contains(r#""labels":["π","0"]"#));
+    assert!(graph.contains(r#""op":"sin"#));
+
+    let (code, indefinite) = post("algebra", r"\int{\ln(x)}\,dx", origin);
+    assert_eq!(code, 200);
+    assert!(indefinite["answer"].as_str().unwrap().ends_with("+ C"));
+    assert!(indefinite["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row.as_str().unwrap().contains("部分積分")));
+    assert!(!indefinite["graph"]
+        .as_str()
+        .unwrap()
+        .contains("\"interval\":"));
+
     let (code, invalid) = post("algebra", "x^{6}", origin);
     assert_eq!(code, 422);
     assert!(invalid["error"].as_str().unwrap().contains("exponent"));

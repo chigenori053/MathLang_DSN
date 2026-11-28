@@ -23,10 +23,14 @@ fn calculate_with_bindings(operator: &str, tail: &str) -> Result<AlgebraResult, 
         r"\frac{d}" => derivative(tail, &bindings)?,
         _ => integral(tail, &bindings)?,
     };
-    let verification = if matches!(&answer, AlgebraAnswer::ScientificDerivative { .. }) {
-        json!({"status":"EXACT","method":"symbolic differentiation rules"})
-    } else {
-        json!({"status":"VERIFIED","method":"independent exact arithmetic"})
+    let verification = match &answer {
+        AlgebraAnswer::ScientificDerivative { .. } => {
+            json!({"status":"EXACT","method":"symbolic differentiation rules"})
+        }
+        AlgebraAnswer::ScientificIntegral { .. } => {
+            json!({"status":"EXACT","method":"symbolic integration rules"})
+        }
+        _ => json!({"status":"VERIFIED","method":"independent exact arithmetic"}),
     };
     Ok(AlgebraResult {
         answer,
@@ -173,7 +177,7 @@ fn derivative(input: &str, bindings: &Bindings) -> Result<(AlgebraAnswer, Value)
     let (denominator, input) = group(input)?;
     let variable = binder(differential(denominator)?, bindings)?;
     let input = body(input)?;
-    if super::scientific::uses_scientific_in_derivative(input, &variable, bindings)
+    if super::scientific::uses_scientific_in_scope(input, &variable, bindings)
         || input.contains(r"\sqrt")
     {
         return super::scientific::differentiate(input, variable, bindings);
@@ -221,11 +225,26 @@ fn integral(input: &str, bindings: &Bindings) -> Result<(AlgebraAnswer, Value), 
         .rsplit_once(r"\,")
         .ok_or_else(|| syntax(r"expected differential such as \,dx"))?;
     let variable = binder(differential(suffix)?, bindings)?;
+    let input = body(input)?;
+    if super::scientific::uses_scientific_in_scope(input, &variable, bindings)
+        || limits.is_some_and(|(a, b)| {
+            [a, b]
+                .into_iter()
+                .any(|limit| super::scientific::uses_scientific_in_scope(limit, "", bindings))
+        })
+    {
+        return super::scientific::integrate(input, variable, bindings, limits);
+    }
+    let expression = match parse(input) {
+        Err(_) if input.contains('^') => {
+            return super::scientific::integrate(input, variable, bindings, limits);
+        }
+        result => result?,
+    };
     let limits = limits
         .map(|(a, b)| Ok::<_, String>((constant(a, bindings)?, constant(b, bindings)?)))
         .transpose()?;
-    let (coefficients, source) =
-        polynomial_request(&parse(body(input)?)?, &[variable.clone()], bindings)?;
+    let (coefficients, source) = polynomial_request(&expression, &[variable.clone()], bindings)?;
     if !coefficients[5].is_zero() {
         return Err(invalid("integration accepts degree at most four"));
     }
