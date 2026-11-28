@@ -1,5 +1,5 @@
 use super::{call, invalid, name, syntax, AlgebraAnswer, AlgebraResult, Q};
-use crate::exact::{ExactExpression, ExactRational, RadicalTerm};
+use crate::exact::{ExactExpression, ExactOrdering, ExactRational, RadicalTerm};
 use num_bigint::BigInt;
 use num_traits::{One, ToPrimitive, Zero};
 use serde::{Deserialize, Serialize};
@@ -23,6 +23,9 @@ pub enum Expr {
     Sin(Box<Expr>),
     Cos(Box<Expr>),
     Tan(Box<Expr>),
+    Exp(Box<Expr>),
+    Ln(Box<Expr>),
+    Log(Box<Expr>),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -48,10 +51,23 @@ pub struct Scientific {
     pub claim: Option<Claim>,
 }
 
+impl Scientific {
+    pub fn exact_symbol(&self) -> Option<&NamedConstant> {
+        match (&self.expression, self.value.as_ref()?.constant.as_ref()?) {
+            (Expr::Exp(_) | Expr::Ln(_), constant) => Some(constant),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Claim {
     pub right: Expr,
     pub equal: Option<bool>,
+}
+
+fn builtin(word: &str) -> bool {
+    matches!(word, "sin" | "cos" | "tan" | "exp" | "ln" | "log")
 }
 
 pub fn uses_scientific(source: &str) -> bool {
@@ -62,13 +78,22 @@ pub fn uses_scientific(source: &str) -> bool {
             .unwrap_or(remaining.len());
         remaining = &remaining[n..];
         if remaining.starts_with(['π', 'ℯ'])
-            || [r"\pi", r"\mathrm{e}", r"\sin", r"\cos", r"\tan"]
-                .into_iter()
-                .any(|token| {
-                    remaining
-                        .strip_prefix(token)
-                        .is_some_and(|tail| !tail.starts_with(|c: char| c.is_ascii_alphabetic()))
-                })
+            || [
+                r"\pi",
+                r"\mathrm{e}",
+                r"\sin",
+                r"\cos",
+                r"\tan",
+                r"\exp",
+                r"\ln",
+                r"\log",
+            ]
+            .into_iter()
+            .any(|token| {
+                remaining
+                    .strip_prefix(token)
+                    .is_some_and(|tail| !tail.starts_with(|c: char| c.is_ascii_alphabetic()))
+            })
         {
             return true;
         }
@@ -90,7 +115,7 @@ pub fn uses_scientific(source: &str) -> bool {
             continue;
         }
         let (word, tail) = remaining.split_at(len);
-        if matches!(word, "sin" | "cos" | "tan") && tail.trim_start().starts_with(['(', '{']) {
+        if builtin(word) && tail.trim_start().starts_with(['(', '{']) {
             return true;
         }
         if matches!(word, "e" | "pi") && !explicit_variable(source, word) {
@@ -195,6 +220,9 @@ impl Parser<'_> {
                     "sin" | r"\sin" => Expr::Sin(Box::new(self.group()?)),
                     "cos" | r"\cos" => Expr::Cos(Box::new(self.group()?)),
                     "tan" | r"\tan" => Expr::Tan(Box::new(self.group()?)),
+                    "exp" | r"\exp" => Expr::Exp(Box::new(self.group()?)),
+                    "ln" | r"\ln" => Expr::Ln(Box::new(self.group()?)),
+                    "log" | r"\log" => Expr::Log(Box::new(self.group()?)),
                     token if Some(token) == self.bound => Expr::Variable(token.into()),
                     r"\pi" | "π" | "pi" => Expr::Pi,
                     r"\mathrm{e}" | "ℯ" | "e" => Expr::E,
@@ -259,7 +287,9 @@ impl Expr {
             Variable(n) => {
                 names.insert(n.clone());
             }
-            Neg(a) | Sin(a) | Cos(a) | Tan(a) | Sqrt(a) => a.variables(names),
+            Neg(a) | Sin(a) | Cos(a) | Tan(a) | Exp(a) | Ln(a) | Log(a) | Sqrt(a) => {
+                a.variables(names)
+            }
             Add(a, b) | Sub(a, b) | Mul(a, b) | Div(a, b) | Pow(a, b) => {
                 a.variables(names);
                 b.variables(names);
@@ -273,7 +303,7 @@ impl Expr {
 enum Exact {
     Algebraic(ExactExpression),
     Pi(Q),
-    E,
+    Exponential(Q),
 }
 
 fn term(q: Q, radicand: i64) -> ExactExpression {
@@ -350,13 +380,42 @@ fn divide(mut a: ExactExpression, b: ExactExpression) -> Result<Option<Exact>, S
     )?)?))
 }
 
+fn log10_power(value: &BigInt) -> Option<i64> {
+    let decimal = value.to_string();
+    let zeros = decimal.strip_prefix('1')?;
+    zeros
+        .bytes()
+        .all(|digit| digit == b'0')
+        .then_some(zeros.len() as i64)
+}
+
+fn decimal_exponent(value: &Exact) -> Option<i64> {
+    let value = q(value)?;
+    Some(log10_power(value.numer())? - log10_power(value.denom())?)
+}
+
+fn positive_log_input(value: &Exact) -> Result<(), String> {
+    let positive = match value {
+        Exact::Exponential(_) => true,
+        Exact::Pi(coefficient) => coefficient > &Q::zero(),
+        Exact::Algebraic(value) => {
+            value.compare_values(&term(Q::zero(), 1))?.ordering == ExactOrdering::Greater
+        }
+    };
+    if positive {
+        Ok(())
+    } else {
+        Err(invalid("logarithm requires a positive argument"))
+    }
+}
+
 fn exact(expr: &Expr, argument: Option<&Exact>) -> Result<Option<Exact>, String> {
     use Expr::*;
     let value = match expr {
         Integer(n) => rational(*n, 1),
         Variable(_) => return Ok(argument.cloned()),
         Pi => Exact::Pi(Q::one()),
-        E => Exact::E,
+        E => Exact::Exponential(Q::one()),
         Neg(a) => match exact(a, argument)? {
             Some(Exact::Pi(q)) => Exact::Pi(-q),
             Some(Exact::Algebraic(a)) => normalized(scale(a, &-Q::one())?)?,
@@ -387,6 +446,48 @@ fn exact(expr: &Expr, argument: Option<&Exact>) -> Result<Option<Exact>, String>
                 angle
             };
             return sine(target).map(|v| normalized(v)).transpose();
+        }
+        Exp(a) => {
+            if let Ln(input) = a.as_ref() {
+                let input = exact(input, argument)?;
+                if let Some(input) = &input {
+                    positive_log_input(input)?;
+                }
+                return Ok(input);
+            }
+            let Some(exponent) = exact(a, argument)?.as_ref().and_then(q) else {
+                return Ok(None);
+            };
+            Exact::Exponential(exponent)
+        }
+        Ln(a) | Log(a) => {
+            if let (Ln(_), Exp(input)) = (expr, a.as_ref()) {
+                return exact(input, argument);
+            }
+            if let (Log(_), Pow(base, exponent)) = (expr, a.as_ref()) {
+                if let (Some(power), Some(exponent)) = (
+                    exact(base, argument)?.as_ref().and_then(decimal_exponent),
+                    exact(exponent, argument)?.as_ref().and_then(q),
+                ) {
+                    return normalized(term(exponent * BigInt::from(power), 1)).map(Some);
+                }
+            }
+            let Some(input) = exact(a, argument)? else {
+                return Ok(None);
+            };
+            positive_log_input(&input)?;
+            if let Ln(_) = expr {
+                match input {
+                    Exact::Exponential(exponent) => normalized(term(exponent, 1))?,
+                    _ if q(&input).is_some_and(|value| value.is_one()) => rational(0, 1),
+                    _ => return Ok(None),
+                }
+            } else {
+                let Some(power) = decimal_exponent(&input) else {
+                    return Ok(None);
+                };
+                rational(power, 1)
+            }
         }
         Sqrt(a) => {
             let Some(n) = exact(a, argument)?.and_then(|v| q(&v)) else {
@@ -434,6 +535,18 @@ fn exact(expr: &Expr, argument: Option<&Exact>) -> Result<Option<Exact>, String>
                     let Some(q) = q(&a) else { return Ok(None) };
                     Exact::Pi(p / q)
                 }
+                (Pow(..), Exact::Exponential(base), exponent) => {
+                    let Some(exponent) = q(&exponent) else {
+                        return Ok(None);
+                    };
+                    Exact::Exponential(base * exponent)
+                }
+                (Mul(..), Exact::Exponential(a), Exact::Exponential(b)) => {
+                    Exact::Exponential(a + b)
+                }
+                (Div(..), Exact::Exponential(a), Exact::Exponential(b)) => {
+                    Exact::Exponential(a - b)
+                }
                 (Add(..) | Sub(..), Exact::Algebraic(mut a), Exact::Algebraic(b)) => {
                     a.terms.extend(
                         if matches!(expr, Sub(..)) {
@@ -474,11 +587,11 @@ fn exact(expr: &Expr, argument: Option<&Exact>) -> Result<Option<Exact>, String>
             }
         }
     };
-    if matches!(&value, Exact::Pi(q) if q.is_zero()) {
-        Ok(Some(rational(0, 1)))
-    } else {
-        Ok(Some(value))
-    }
+    Ok(Some(match &value {
+        Exact::Pi(q) if q.is_zero() => rational(0, 1),
+        Exact::Exponential(q) if q.is_zero() => rational(1, 1),
+        _ => value,
+    }))
 }
 
 fn approximate(expr: &Expr, argument: Option<f64>) -> Result<f64, String> {
@@ -499,6 +612,18 @@ fn approximate(expr: &Expr, argument: Option<f64>) -> Result<f64, String> {
         Sin(a) => sub(a)?.sin(),
         Cos(a) => sub(a)?.cos(),
         Tan(a) => sub(a)?.tan(),
+        Exp(a) => sub(a)?.exp(),
+        Ln(a) | Log(a) => {
+            let input = sub(a)?;
+            if input <= 0.0 {
+                return Err(invalid("logarithm requires a positive argument"));
+            }
+            if matches!(expr, Ln(_)) {
+                input.ln()
+            } else {
+                input.log10()
+            }
+        }
     };
     if value.is_finite() {
         Ok(value)
@@ -528,6 +653,16 @@ fn number(
                 .ok_or_else(|| invalid("value exceeds numerical range"))?;
             Ok::<_, String>(total + coefficient * (term.radicand as f64).sqrt())
         })?
+    } else if let Some(Exact::Exponential(exponent)) = &exact {
+        exponent
+            .to_f64()
+            .ok_or_else(|| invalid("exponent exceeds numerical range"))?
+            .exp()
+    } else if let Some(Exact::Pi(coefficient)) = &exact {
+        coefficient
+            .to_f64()
+            .ok_or_else(|| invalid("coefficient exceeds numerical range"))?
+            * std::f64::consts::PI
     } else {
         approximate(expr, binding.map(|(n, _)| n.approximate))?
     };
@@ -536,7 +671,7 @@ fn number(
     }
     let constant = match &exact {
         Some(Exact::Pi(q)) => Some(NamedConstant::Pi(ExactRational::from(q))),
-        Some(Exact::E) => Some(NamedConstant::Euler),
+        Some(Exact::Exponential(q)) if q.is_one() => Some(NamedConstant::Euler),
         _ => None,
     };
     Ok((
@@ -560,10 +695,7 @@ pub(super) fn calculate(source: &str) -> Result<AlgebraResult, String> {
     let expression;
     let mut value = None;
     if let Some((left, right)) = definition.split_once('=') {
-        if let Some((f, parameter)) = call(left)
-            .ok()
-            .filter(|(f, _)| !matches!(f.as_str(), "sin" | "cos" | "tan"))
-        {
+        if let Some((f, parameter)) = call(left).ok().filter(|(f, _)| !builtin(f)) {
             if let Ok(parameter) = name(parameter) {
                 graph_name = Some(f.clone());
                 variable = Some(parameter.clone());
@@ -606,25 +738,24 @@ pub(super) fn calculate(source: &str) -> Result<AlgebraResult, String> {
             value = Some(number(&expression, None)?.0);
         }
     }
-    let status = match (&claim, &value) {
+    let result = Scientific {
+        expression,
+        variable,
+        name: graph_name,
+        argument,
+        value,
+        claim,
+    };
+    let status = match (&result.claim, &result.value) {
         (Some(Claim { equal: None, .. }), _) => "UNKNOWN",
         (Some(_), _) => "VERIFIED",
-        (_, Some(value)) if value.exact.is_some() => "VERIFIED",
+        (_, Some(value)) if value.exact.is_some() || result.exact_symbol().is_some() => "VERIFIED",
         (_, Some(_)) => "APPROXIMATE",
         _ => "SYMBOLIC",
     };
     Ok(AlgebraResult {
-        answer: AlgebraAnswer::Scientific {
-            result: Scientific {
-                expression,
-                variable,
-                name: graph_name,
-                argument,
-                value,
-                claim,
-            },
-        },
-        verification: json!({"status":status,"method":"exact rational and special-angle rules, or binary64 evaluation"}),
+        answer: AlgebraAnswer::Scientific { result },
+        verification: json!({"status":status,"method":"exact arithmetic and elementary function identities, or binary64 evaluation"}),
         trace: json!({"operation":"SCIENTIFIC"}),
     })
 }
@@ -642,7 +773,7 @@ fn comparison(
     let equal = match (a, b) {
         (Some(Exact::Algebraic(a)), Some(Exact::Algebraic(b))) => Some(a.compare_values(&b)?.equal),
         (Some(Exact::Pi(a)), Some(Exact::Pi(b))) => Some(a == b),
-        (Some(Exact::E), Some(Exact::E)) => Some(true),
+        (Some(Exact::Exponential(a)), Some(Exact::Exponential(b))) => Some(a == b),
         _ => None,
     };
     *value = Some(left);

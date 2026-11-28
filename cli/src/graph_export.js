@@ -66,6 +66,14 @@
       case "sqrt": return Math.sqrt(child(args));
       case "sin": return Math.sin(child(args));
       case "cos": return Math.cos(child(args));
+      case "exp": return Math.exp(child(args));
+      case "ln":
+      case "log": {
+        const input = child(args);
+        barriers.push(input);
+        if (input <= 0 || !Number.isFinite(input)) return NaN;
+        return op === "ln" ? Math.log(input) : Math.log10(input);
+      }
       case "tan": {
         const angle = child(args);
         const cosine = Math.cos(angle);

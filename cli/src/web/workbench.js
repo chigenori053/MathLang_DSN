@@ -17,6 +17,7 @@
     system: ["solve", String.raw`\begin{cases} 2u+v=3 \\ u-v=1 \end{cases}`],
     radical: ["exact", String.raw`\sqrt{72} + \frac{1}{2}`],
     trig: ["algebra", String.raw`f(x)=\sin(x); f(\frac{\pi}{6})`],
+    logarithm: ["algebra", "f(x)=ln(x); f(e)"],
   };
 
   function math(target, source) {

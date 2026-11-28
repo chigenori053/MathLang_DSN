@@ -993,6 +993,67 @@ fn dsn_scientific_exact_values_and_undefined_tangents() {
 }
 
 #[test]
+fn dsn_exponential_and_logarithmic_values_respect_exactness_and_domains() {
+    for (expression, output) in [
+        ("ln(e)=1", "= 1"),
+        (r"\ln(e^{\frac{3}{2}})", r"= \frac{3}{2}"),
+        ("ln(exp(1000))", "= 1000"),
+        ("ln(exp(π))", r"= \pi"),
+        ("exp(0)", "= 1"),
+        ("exp(1)", r"= \mathrm{e}"),
+        ("exp(ln(2/3))", r"= \frac{2}{3}"),
+        ("ln(1)", "= 0"),
+        ("log(1/100)", "= -2"),
+        (r"\log(10^{1/2})", r"= \frac{1}{2}"),
+    ] {
+        let result = run(&["algebra", expression], 0);
+        let data = &result["result"];
+        assert_eq!(data["verification"]["status"], "VERIFIED", "{expression}");
+        assert!(
+            data["dsn_notation"].as_str().unwrap().ends_with(output),
+            "{result}"
+        );
+    }
+    for (expression, expected) in [("ln(e)=1", true), ("ln(e)=2", false), ("exp(1)=e", true)] {
+        let result = run(&["algebra", expression], 0);
+        assert_eq!(result["result"]["relation_holds"], expected, "{expression}");
+    }
+    for (expression, expected) in [
+        ("exp(2)", 2.0_f64.exp()),
+        ("ln(2)", 2.0_f64.ln()),
+        ("log(2)", 2.0_f64.log10()),
+    ] {
+        let result = run(&["algebra", expression], 0);
+        let data = &result["result"];
+        assert_eq!(data["verification"]["status"], "APPROXIMATE");
+        assert!(data["dsn_notation"].as_str().unwrap().contains(r"\approx"));
+        let value = data["answer"]["result"]["value"]["approximate"]
+            .as_f64()
+            .unwrap();
+        assert!((value - expected).abs() < 1e-14);
+    }
+    let unknown = run(&["algebra", "ln(2)=1/2"], 0);
+    assert_eq!(unknown["result"]["verification"]["status"], "UNKNOWN");
+    assert!(unknown["result"]["relation_holds"].is_null());
+    for expression in [
+        "ln(0)",
+        "log(-2)",
+        "exp(ln(0))",
+        "log(-e)",
+        "ln(1-\\sqrt{2})",
+    ] {
+        let result = run(&["algebra", expression], 4);
+        assert!(
+            result["result"]["diagnostic"]
+                .as_str()
+                .unwrap()
+                .contains("positive argument"),
+            "{result}"
+        );
+    }
+}
+
+#[test]
 fn dsn_scientific_comparisons_and_graphs_use_exact_markers() {
     let folder = temp();
     let input = folder.join("input.dsn");

@@ -103,10 +103,35 @@ fn workbench_reuses_all_three_calculation_paths_and_checks_request_origin() {
     assert_eq!(code, 200);
     assert_eq!(trig["status"], "検算済み");
     assert!(trig["answer"].as_str().unwrap().ends_with(r"= \frac{1}{2}"));
-    assert!(trig["graph"].as_str().unwrap().contains("\"exact\":[\"π/6\",\"1/2\"]"));
+    assert!(trig["graph"]
+        .as_str()
+        .unwrap()
+        .contains("\"exact\":[\"π/6\",\"1/2\"]"));
     let (code, approximate) = post("exact", "e", origin);
     assert_eq!(code, 200);
     assert_eq!(approximate["status"], "近似値");
+
+    for (expression, operation, point) in [
+        ("f(x)=ln(x); f(e)", "ln", r#"["e","1"]"#),
+        ("f(x)=log(x); f(100)", "log", r#"["100","2"]"#),
+        ("f(x)=exp(x); f(0)", "exp", r#"["0","1"]"#),
+    ] {
+        let (code, response) = post("algebra", expression, origin);
+        assert_eq!(code, 200);
+        assert_eq!(response["status"], "検算済み");
+        let graph = response["graph"].as_str().unwrap();
+        assert!(graph.contains(&format!(r#""op":"{operation}""#)));
+        assert!(graph.contains(&format!(r#""exact":{point}"#)));
+    }
+    let (code, identity) = post("exact", "ln(e)=1", origin);
+    assert_eq!(code, 200);
+    assert_eq!(identity["status"], "入力した関係は成立");
+    let (code, domain) = post("algebra", "f(x)=ln(x); f(0)", origin);
+    assert_eq!(code, 422);
+    assert!(domain["error"]
+        .as_str()
+        .unwrap()
+        .contains("positive argument"));
 
     let (code, invalid) = post("algebra", "x^{6}", origin);
     assert_eq!(code, 422);

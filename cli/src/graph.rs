@@ -325,9 +325,9 @@ fn scientific(result: Scientific) -> Result<Graph> {
             expression: result.expression,
         }],
         status: if points.is_empty() {
-            "ラジアンで描画"
+            "関数を描画"
         } else {
-            "ラジアンで描画・関数値を点で表示"
+            "関数値を点で表示"
         },
         points,
     })

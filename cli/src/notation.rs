@@ -107,7 +107,9 @@ fn render_scientific(result: &Scientific) -> String {
     } else {
         expression.clone()
     };
-    let answer = if let Some(value) = &result.value {
+    let answer = if let Some(constant) = result.exact_symbol() {
+        format!("{left} = {}", named_constant(constant, true))
+    } else if let Some(value) = &result.value {
         let relation = if value.exact.is_some() {
             "="
         } else {
@@ -201,6 +203,9 @@ pub(crate) fn scientific_expr(expr: &ScientificExpr, tex: bool) -> String {
         Sin(a) => apply("sin", a),
         Cos(a) => apply("cos", a),
         Tan(a) => apply("tan", a),
+        Exp(a) => apply("exp", a),
+        Ln(a) => apply("ln", a),
+        Log(a) => apply("log", a),
     }
 }
 
