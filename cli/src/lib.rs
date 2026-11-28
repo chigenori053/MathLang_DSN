@@ -11,6 +11,7 @@ pub mod commands;
 pub mod export;
 mod formula_display;
 mod formula_input;
+pub mod graph;
 mod notation;
 pub mod process;
 pub const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
@@ -23,10 +24,14 @@ pub enum Format {
     Latex,
     Markdown,
     Html,
+    Graph,
 }
 impl Format {
     pub fn math(self) -> bool {
         matches!(self, Self::Latex | Self::Markdown | Self::Html)
+    }
+    pub fn file_export(self) -> bool {
+        self.math() || matches!(self, Self::Graph)
     }
 }
 #[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]

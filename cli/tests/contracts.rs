@@ -832,6 +832,111 @@ fn math_exports_format_computations_steps_and_goals() {
 }
 
 #[test]
+fn graph_exports_use_verified_functions_roots_and_system_intersections() {
+    let bin = env!("CARGO_BIN_EXE_mathlang");
+    let render = |args: &[&str]| {
+        let output = Command::new(bin)
+            .args(args)
+            .args(["--format", "graph"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let html = String::from_utf8(output.stdout).unwrap();
+        let data = html
+            .split_once(r#"<script id="graph-data" type="application/json">"#)
+            .unwrap()
+            .1
+            .split_once("</script>")
+            .unwrap()
+            .0;
+        serde_json::from_str::<Value>(data).unwrap()
+    };
+    let definition = render(&["algebra", r"f(t)=t^{3}-t"]);
+    assert_eq!(definition["axes"], json!(["t", "f"]));
+    assert_eq!(
+        definition["series"][0]["coefficients"],
+        json!([0.0, -1.0, 0.0, 1.0, 0.0, 0.0])
+    );
+    assert_eq!(definition["points"], json!([]));
+    let function = render(&["algebra", r"f(t)=\frac{t^{2}}{2}; f(\frac{3}{2})"]);
+    assert_eq!(function["points"][0]["coordinates"], json!([1.5, 1.125]));
+    assert_eq!(function["points"][0]["exact"], json!(["3/2", "9/8"]));
+
+    let system = render(&[
+        "solve",
+        "--input-notation",
+        "dsn",
+        r"\begin{cases} 2u+v=3 \\ u-v=1 \end{cases}",
+    ]);
+    assert_eq!(system["axes"], json!(["u", "v"]));
+    assert_eq!(system["series"][0]["coefficients"], json!([2, 1, 3]));
+    assert_eq!(system["series"][1]["coefficients"], json!([1, -1, 1]));
+    assert_eq!(system["points"][0]["exact"], json!(["4/3", "1/3"]));
+
+    for (input, status) in [
+        (r"\begin{cases} x=1 \\ x=2 \end{cases}", "解なし"),
+        (r"\begin{cases} y=1 \\ 2y=2 \end{cases}", "無限個の解"),
+        (r"\begin{cases} 0=1 \\ 0=0 \end{cases}", "解なし"),
+    ] {
+        let graph = render(&["solve", "--input-notation", "dsn", input]);
+        assert_eq!(graph["status"], status);
+        assert_eq!(graph["points"], json!([]));
+    }
+    let quadratic = render(&["solve", "--input-notation", "dsn", "x^{2}-2=0"]);
+    assert_eq!(quadratic["points"][0]["exact"], json!(["−√2", "0"]));
+    assert_eq!(quadratic["points"][1]["exact"], json!(["√2", "0"]));
+    assert!(
+        (quadratic["points"][1]["coordinates"][0].as_f64().unwrap() - 2.0_f64.sqrt()).abs() < 1e-12
+    );
+    let none = render(&["solve", "--input-notation", "dsn", "x^{2}+1=0"]);
+    assert_eq!(none["status"], "実数解なし");
+    assert_eq!(none["points"], json!([]));
+}
+
+#[test]
+fn graph_export_saves_offline_html_and_reports_unsupported_results() {
+    let directory = temp();
+    let path = directory.join("graph.html");
+    let bin = env!("CARGO_BIN_EXE_mathlang");
+    let args = [
+        "algebra",
+        "t^{3}",
+        "--format",
+        "graph",
+        "--quiet",
+        "--output",
+        path.to_str().unwrap(),
+    ];
+    let output = Command::new(bin).args(args).output().unwrap();
+    assert!(output.status.success());
+    assert!(output.stdout.is_empty());
+    let html = fs::read_to_string(&path).unwrap();
+    assert!(html.starts_with("<!doctype html>"));
+    assert!(html.contains("<canvas") && html.contains("ResizeObserver"));
+    assert!(!html.contains("<script src="));
+    let duplicate = Command::new(bin).args(args).output().unwrap();
+    assert_eq!(duplicate.status.code(), Some(8));
+    assert_eq!(fs::read_to_string(&path).unwrap(), html);
+    for args in [
+        vec!["algebra", r"\sum_{i=1}^{3}{i}"],
+        vec!["solve", "Solve x^2=1"],
+    ] {
+        let unsupported = Command::new(bin)
+            .args(args)
+            .args(["--format", "graph"])
+            .output()
+            .unwrap();
+        assert_eq!(unsupported.status.code(), Some(4));
+        assert!(unsupported.stdout.is_empty());
+    }
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn rational_statistics_and_radical_operations_have_cli_evidence() {
     let fixtures = std::path::Path::new(mathlang_cli::ROOT).join("mirp/fixtures/calculation");
     for (file, id, kind) in [

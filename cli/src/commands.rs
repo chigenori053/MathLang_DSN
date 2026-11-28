@@ -154,6 +154,18 @@ fn run_algebra(source: &str, math_output: bool, e: &mut Value) -> Result<()> {
 }
 
 pub fn execute(cli: &Cli, config: &Config, format: Format, e: &mut Value) -> Result<()> {
+    if matches!(format, Format::Graph)
+        && !matches!(
+            cli.command,
+            Command::Algebra { .. }
+                | Command::Solve {
+                    input_notation: SolveNotation::Dsn,
+                    ..
+                }
+        )
+    {
+        return Err(Error::new(4, "graph export requires algebra or DSN solve"));
+    }
     if format.math()
         && !matches!(
             cli.command,

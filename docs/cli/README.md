@@ -18,5 +18,6 @@ mathlang pipeline usm --output ./evidence/pipeline --format json
 `--quiet` はテキストと数式の標準出力を抑制し、JSONは維持する。診断はstderr。
 
 計算結果・途中式・証明目標を [LaTeX・Markdown・HTML に出力](COMMAND_REFERENCE.md#latexmarkdownhtml-への出力) できる。
+関数・方程式・連立方程式は [ブラウザ用の座標グラフに出力](COMMAND_REFERENCE.md#ブラウザでグラフを表示する) できる。
 
 [インストール](INSTALL.md) / [コマンド](COMMAND_REFERENCE.md) / [JSON](JSON_SCHEMA.md) / [終了コード](ERROR_CODES.md) / [例](EXAMPLES.md)

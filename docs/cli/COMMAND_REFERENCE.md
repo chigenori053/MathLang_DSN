@@ -1,6 +1,6 @@
 # コマンド参照
 
-共通オプションは `--format text|json|latex|markdown|html`、`--output PATH`、`--config PATH`、`--quiet`、`--verbose`、`--help`、`--version`。
+共通オプションは `--format text|json|latex|markdown|html|graph`、`--output PATH`、`--config PATH`、`--quiet`、`--verbose`、`--help`、`--version`。
 `--version` はルートで指定する。引数エラーも `--format json` で共通Envelopeになる。help/versionは通常のCLIテキスト。
 
 | コマンド | 入力・処理 |
@@ -57,6 +57,25 @@ mathlang proof plan goal.dsn --input-notation dsn --format latex
 ```
 
 数式は標準出力に出る。`--output` を指定すると同じ内容を新規ファイルへ保存する。`verify` の `--output` は証拠ディレクトリを指定し、数式は標準出力から保存できる。数式出力に失敗すると診断を標準エラー出力に返す。`--quiet` は標準出力を抑制する。
+
+## ブラウザでグラフを表示する
+
+`--format graph` で座標グラフを含む HTML を生成する。保存したファイルを JavaScript が有効なブラウザで開くと、ネット接続なしでグラフを表示・拡大・縮小できる。
+
+```sh
+mathlang algebra 'f(t)=\frac{t^{2}}{2}; f(\frac{3}{2})' \
+  --format graph --output function.html --quiet
+mathlang solve --input-notation dsn '\begin{cases} 2u+v=3 \\ u-v=1 \end{cases}' \
+  --format graph --output system.html --quiet
+mathlang solve --input-notation dsn 'x^{2}-2=0' \
+  --format graph --output quadratic.html --quiet
+```
+
+- `algebra` は5次までの多項式と関数を描画する。`f(t)=t^{3}-t` のように関数の定義だけを渡すこともできる。評価を指定すると、既存計算器が検算した関数値を点で示す。
+- 2元1次連立方程式では、分母を払った2本の式を描画する。一意解は交点、平行・一致などでは解なし・無限個の解の判定を表示する。
+- 二次方程式では標準形の左辺を描画し、既存ソルバーが検算した実数解を横軸上に示す。
+
+点の座標ラベルには厳密値を使い、描画位置には浮動小数の近似値を使う。`--output` は新規 HTML ファイルを作成する。既定では同じ HTML が標準出力にも出る。
 
 ## DSN 記法の二次方程式
 
@@ -119,7 +138,7 @@ mathlang solve --input-notation dsn '\begin{cases} 2u+v=3 \\ u-v=1 \end{cases}'
 ```
 
 - **多項式と代入**。指数は `^{0}` から `^{5}` までで、多項式の次数は最大5。累乗、単項の符号、掛け算、足し引きの順に解釈する。積には `\cdot` を使い、`2t` のような係数も受け付ける。変数名は半角英字から始まり、続きに半角英数字と `_` を使える。`a_{1}` と `a_1` は同じ名前。`\mid` に続く代入値は有理定数で、代入後に自由変数を1個まで残せる。`\frac{式}{分母}` の分母は代入・簡約後に非零の有理定数である必要がある。`PolyEvaluate` の係数を Rust の有理数計算で検算する。
-- **関数**。`f(t)=式; f(引数)` の形で、1変数の多項式関数を定義して評価する。引数は厳密な有理定数。`JFunctionValue` の上限により、既約分数の分子の絶対値と分母は各20まで。定義の係数は `PolyEvaluate`、関数値は `JFunctionValue` を通し、それぞれ独立に検算する。
+- **関数**。`f(t)=式` の形で1変数の多項式関数を定義し、`; f(引数)` を付けると評価する。引数は厳密な有理定数。`JFunctionValue` の上限により、既約分数の分子の絶対値と分母は各20まで。定義の係数は `PolyEvaluate`、関数値は `JFunctionValue` を通し、それぞれ独立に検算する。
 - **連立方程式**。`\begin{cases} ... \\ ... \end{cases}` に1次方程式を2本書く。変数は式中の名前から決まり、語順を指定する場合や式に現れない変数を宣言する場合は `\mid u,v` を末尾に付ける。名前が `x`、`y` の一方だけ現れる場合や変数が現れない場合は `x,y` を使う。各式の分母を払った整数の係数・定数は絶対値10,000まで。`JSolveSystem` で解を求め、代入と階数の検査で一意解・解なし・無限個を確認する。`algebra` でも同じ記法で実行できる。
 
 多項式計算は、`PolyEvaluate` の最大64ノードと、共通分母・係数の絶対値1,000,000の範囲で実行する。`--format text` は DSN 表記を出力し、`--format json` は `result.answer` に厳密値、`result.verification` に検算結果、`result.trace` に ReasonScript の実行記録を返す。高次式の機能は展開・簡約・代入・関数評価を対象とする。

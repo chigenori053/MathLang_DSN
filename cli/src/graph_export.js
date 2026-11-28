@@ -1,0 +1,192 @@
+(() => {
+  "use strict";
+
+  const graph = JSON.parse(document.getElementById("graph-data").textContent);
+  const canvas = document.getElementById("plot");
+  const ctx = canvas.getContext("2d");
+  const palette = ["#66e0c6", "#ffc579"];
+  const legendColors = ["#087a6a", "#92500d"];
+
+  document.getElementById("title").textContent = graph.title;
+  document.getElementById("status").textContent = graph.status;
+  canvas.setAttribute("aria-label", graph.title + "。" + graph.status);
+  const legend = document.getElementById("series");
+  graph.series.forEach((series, index) => {
+    const item = document.createElement("li");
+    const key = document.createElement("span");
+    key.className = index === 0 ? "key" : "key second";
+    key.style.color = legendColors[index];
+    key.setAttribute("aria-hidden", "true");
+    item.append(key, document.createTextNode(series.label));
+    if (series.kind === "line") {
+      const [a, b, c] = series.coefficients;
+      if (a === 0 && b === 0) {
+        const detail = document.createElement("span");
+        detail.className = "detail";
+        detail.textContent = c === 0 ? "恒等式（全平面）" : "矛盾式（該当する点なし）";
+        item.append(detail);
+      }
+    }
+    legend.append(item);
+  });
+  if (graph.points.length) {
+    document.getElementById("point-panel").hidden = false;
+    document.getElementById("point-title").textContent = graph.points[0].kind;
+    for (const point of graph.points) {
+      const item = document.createElement("li");
+      item.textContent = graph.axes.map((axis, i) => axis + " = " + point.exact[i]).join("、");
+      document.getElementById("points").append(item);
+    }
+  }
+
+  function valueAt(coefficients, x) {
+    return coefficients.reduceRight((value, coefficient) => value * x + coefficient, 0);
+  }
+
+  function range(values) {
+    const min = Math.min(-4, ...values);
+    const max = Math.max(4, ...values);
+    const padding = (max - min) * 0.08;
+    return [min - padding, max + padding];
+  }
+
+  function initialBounds() {
+    const xs = graph.points.map(point => point.coordinates[0]);
+    const ys = graph.points.map(point => point.coordinates[1]);
+    for (const series of graph.series) {
+      if (series.kind !== "line") continue;
+      const [a, b, c] = series.coefficients;
+      if (Math.abs(a) >= Math.abs(b) && a !== 0) xs.push(c / a);
+      else if (b !== 0) ys.push(c / b);
+    }
+    const x = range(xs);
+    for (const series of graph.series) {
+      if (series.kind !== "polynomial") continue;
+      for (let i = 0; i <= 64; i++) {
+        ys.push(valueAt(series.coefficients, x[0] + (x[1] - x[0]) * i / 64));
+      }
+    }
+    return [x, range(ys)];
+  }
+
+  const initial = initialBounds();
+  let zoom = 0;
+  const zoomIn = document.getElementById("zoom-in");
+  const zoomOut = document.getElementById("zoom-out");
+
+  function zoomedRange([min, max]) {
+    const center = (min + max) / 2;
+    const radius = (max - min) / 2 * 1.5 ** zoom;
+    return [center - radius, center + radius];
+  }
+
+  function ticks(min, max, count) {
+    const ideal = (max - min) / count;
+    const base = 10 ** Math.floor(Math.log10(ideal));
+    const step = [1, 2, 5, 10].find(value => value * base >= ideal) * base;
+    const first = Math.ceil(min / step);
+    return Array.from({length: Math.max(0, Math.floor(max / step) - first + 1)}, (_, i) => (first + i) * step);
+  }
+
+  function tickLabel(value) {
+    return value === 0 ? "0" : Number(value.toPrecision(4)).toString();
+  }
+
+  function draw() {
+    const width = canvas.clientWidth;
+    const height = canvas.clientHeight;
+    if (width < 120 || height < 100) return;
+    const ratio = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(width * ratio);
+    canvas.height = Math.round(height * ratio);
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    const left = 77, top = 32, right = width - 22, bottom = height - 46;
+    const [x, y] = initial.map(zoomedRange);
+    const X = value => left + (value - x[0]) / (x[1] - x[0]) * (right - left);
+    const Y = value => bottom - (value - y[0]) / (y[1] - y[0]) * (bottom - top);
+
+    function line(x1, y1, x2, y2) {
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+    }
+
+    ctx.font = "12px system-ui, sans-serif";
+    ctx.fillStyle = "#c1d4e2";
+    ctx.strokeStyle = "#30485c";
+    ctx.textAlign = "center";
+    for (const value of ticks(...x, Math.max(3, Math.floor((right - left) / 85)))) {
+      const xpos = X(value);
+      line(xpos, top, xpos, bottom);
+      ctx.fillText(tickLabel(value), xpos, bottom + 18);
+    }
+    ctx.textAlign = "right";
+    for (const value of ticks(...y, 7)) {
+      const ypos = Y(value);
+      line(left, ypos, right, ypos);
+      ctx.fillText(tickLabel(value), left - 10, ypos + 4);
+    }
+    ctx.fillStyle = "#ecf5fa";
+    ctx.font = "600 13px system-ui, sans-serif";
+    ctx.fillText(graph.axes[1], right, 19, right - left);
+    ctx.fillText(graph.axes[0], right, height - 8, right - left);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(left, top, right - left, bottom - top);
+    ctx.clip();
+    ctx.strokeStyle = "#8ba2b4";
+    line(X(0), top, X(0), bottom);
+    line(left, Y(0), right, Y(0));
+
+    graph.series.forEach((series, index) => {
+      ctx.strokeStyle = palette[index];
+      ctx.lineWidth = index === 0 ? 2.8 : 2.2;
+      ctx.setLineDash(index === 0 ? [] : [7, 4]);
+      if (series.kind === "line") {
+        const [a, b, c] = series.coefficients;
+        if (Math.abs(b) >= Math.abs(a) && b !== 0) {
+          line(left, Y((c - a * x[0]) / b), right, Y((c - a * x[1]) / b));
+        } else if (a !== 0) {
+          line(X((c - b * y[0]) / a), bottom, X((c - b * y[1]) / a), top);
+        }
+      } else {
+        ctx.beginPath();
+        const steps = Math.ceil(right - left);
+        for (let i = 0; i <= steps; i++) {
+          const sample = x[0] + (x[1] - x[0]) * i / steps;
+          const pos = [X(sample), Y(valueAt(series.coefficients, sample))];
+          if (i === 0) ctx.moveTo(...pos);
+          else ctx.lineTo(...pos);
+        }
+        ctx.stroke();
+      }
+    });
+
+    ctx.setLineDash([]);
+    ctx.lineWidth = 2;
+    ctx.fillStyle = "#f7fbff";
+    ctx.strokeStyle = "#112437";
+    for (const point of graph.points) {
+      const [px, py] = point.coordinates;
+      ctx.beginPath();
+      ctx.arc(X(px), Y(py), 5.5, 0, 2 * Math.PI);
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function setZoom(value) {
+    zoom = Math.max(-8, Math.min(8, value));
+    zoomIn.disabled = zoom === -8;
+    zoomOut.disabled = zoom === 8;
+    draw();
+  }
+  zoomIn.addEventListener("click", () => setZoom(zoom - 1));
+  zoomOut.addEventListener("click", () => setZoom(zoom + 1));
+  document.getElementById("reset").addEventListener("click", () => setZoom(0));
+  new ResizeObserver(draw).observe(canvas);
+  draw();
+})();

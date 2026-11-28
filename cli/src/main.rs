@@ -164,17 +164,19 @@ fn main() {
             .map(|c| c.cli.output_format)
             .unwrap_or(Format::Text)
     });
-    let mut math_output = None;
+    let mut export_output = None;
     let outcome = config.and_then(|config| {
         if cli.verbose {
             eprintln!("mathlang {command}: run_id={}", e["run_id"]);
         }
         commands::execute(&cli, &config, format, &mut e)?;
-        if format.math() {
+        if matches!(format, Format::Graph) {
+            export_output = Some(graph::render(&e["result"])?);
+        } else if format.math() {
             let notation = e["result"]["dsn_notation"]
                 .as_str()
                 .ok_or_else(|| Error::new(9, "missing DSN math output"))?;
-            math_output = Some(export::render(format, notation)?);
+            export_output = Some(export::render(format, notation)?);
         }
         Ok(())
     });
@@ -187,8 +189,8 @@ fn main() {
         Command::Verify { .. } | Command::Pipeline { .. }
     ) {
         if let Some(p) = &cli.output {
-            let saved = if format.math() {
-                math_output
+            let saved = if format.file_export() {
+                export_output
                     .as_ref()
                     .map_or(Ok(()), |output| save_bytes(p, output.as_bytes()))
             } else {
@@ -204,7 +206,7 @@ fn main() {
     } else {
         None
     };
-    if format.math() && code != 0 {
+    if format.file_export() && code != 0 {
         eprintln!("{e}");
         std::process::exit(code);
     }
@@ -218,9 +220,9 @@ fn main() {
             },
             str::to_owned,
         ),
-        _ => math_output.unwrap_or_default(),
+        _ => export_output.unwrap_or_default(),
     };
-    let written = if format.math() {
+    let written = if format.file_export() {
         io::stdout().lock().write_all(output.as_bytes())
     } else if output.is_empty() {
         Ok(())

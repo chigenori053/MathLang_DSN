@@ -38,6 +38,16 @@ pub(crate) fn render_algebra(answer: &AlgebraAnswer, math_output: bool) -> Strin
             }
         }
         AlgebraAnswer::CalculusValue { value } => rational(value),
+        AlgebraAnswer::Function {
+            name,
+            variable,
+            coefficients,
+        } => format!(
+            "{}({}) = {}",
+            symbol(name),
+            symbol(variable),
+            render_algebra_polynomial(&symbol(variable), coefficients)
+        ),
         AlgebraAnswer::FunctionValue {
             name,
             argument,

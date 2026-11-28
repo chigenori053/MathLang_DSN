@@ -31,6 +31,11 @@ pub enum AlgebraAnswer {
     CalculusValue {
         value: ExactRational,
     },
+    Function {
+        name: String,
+        variable: String,
+        coefficients: [ExactRational; 6],
+    },
     FunctionValue {
         name: String,
         argument: ExactRational,
@@ -83,6 +88,16 @@ pub fn calculate(source: &str) -> Result<AlgebraResult, String> {
     } else if let Some((definition, call)) = source.split_once(';') {
         let (answer, trace) = function(definition, call)?;
         (answer, trace, "exact polynomial evaluation")
+    } else if source.contains('=') && !source.contains(r"\mid") {
+        let (name, variable, expr) = function_definition(source)?;
+        let (coefficients, trace) =
+            polynomial(&expr, std::slice::from_ref(&variable), &Bindings::new())?;
+        let answer = AlgebraAnswer::Function {
+            name,
+            variable,
+            coefficients: coefficients.each_ref().map(ExactRational::from),
+        };
+        (answer, trace, "independent exact coefficients")
     } else {
         let (text, bindings) = if let Some((text, values)) = source.split_once(r"\mid") {
             (text, parse_bindings(values)?)
@@ -436,10 +451,14 @@ fn call(input: &str) -> Result<(String, &str), String> {
     Ok((name(f)?, arg))
 }
 
-fn function(definition: &str, invocation: &str) -> Result<(AlgebraAnswer, Value), String> {
+fn function_definition(definition: &str) -> Result<(String, String, Expr), String> {
     let (signature, body) = pair(definition, "=")?;
     let (f, parameter) = call(signature)?;
-    let parameter = name(parameter)?;
+    Ok((f, name(parameter)?, parse(body)?))
+}
+
+fn function(definition: &str, invocation: &str) -> Result<(AlgebraAnswer, Value), String> {
+    let (f, parameter, expr) = function_definition(definition)?;
     let (called, argument) = call(invocation)?;
     if called != f {
         return Err(invalid("function application must use the declared name"));
@@ -450,7 +469,7 @@ fn function(definition: &str, invocation: &str) -> Result<(AlgebraAnswer, Value)
     if xd > 20 {
         return Err(invalid("function argument denominator exceeds 20"));
     }
-    let (coeffs, trace) = polynomial(&parse(body)?, &[parameter], &Bindings::new())?;
+    let (coeffs, trace) = polynomial(&expr, std::slice::from_ref(&parameter), &Bindings::new())?;
     let (nums, den) = integers(&coeffs, COEFFICIENT_LIMIT)?;
     let execution = execute(format!(
         "JuniorHigh::JFunctionValue({nums:?}, {den}, {}, {xd})",
@@ -473,7 +492,7 @@ fn function(definition: &str, invocation: &str) -> Result<(AlgebraAnswer, Value)
             argument: ExactRational::from(&argument),
             value: ExactRational::from(&expected),
         },
-        json!({"polynomial":trace,"evaluation":execution}),
+        json!({"polynomial":trace,"evaluation":execution,"variable":parameter}),
     ))
 }
 
