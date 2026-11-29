@@ -55,6 +55,11 @@ freeze boundary; further changes require a schema version or migration.
 
 The imported DSN_Test modules are listed in `DSN_TEST_IMPORTS.md`. Its older `mirp.rsn` was intentionally excluded because it defines a different schema.
 
+Test tiers: three heavy matrices are `#[ignore]`d (520-case native pipeline,
+20-input cross-process knowledge, and 800-check registry). Run them with
+`cargo test --release --manifest-path mirp/Cargo.toml -- --ignored` before
+release or when the native pipeline, knowledge registry, or persistence changes.
+
 Verification commands: `cargo test --offline --manifest-path mirp/Cargo.toml`
 and `reason project-validate . --json`. The Foundation suite covers core
 types, scoped identity and aliases, uncertainty and conflicts, transactional

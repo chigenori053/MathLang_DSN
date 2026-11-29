@@ -6,8 +6,16 @@ use std::{
     fs,
     path::{Component, Path, PathBuf},
 };
+mod calculation_display;
 pub mod commands;
+pub mod export;
+mod formula_display;
+mod formula_input;
+pub mod graph;
+mod matrix_input;
+mod notation;
 pub mod process;
+pub mod web;
 pub const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
 
 #[derive(Clone, Copy, Debug, ValueEnum, Deserialize, Serialize)]
@@ -15,6 +23,28 @@ pub const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
 pub enum Format {
     Text,
     Json,
+    Latex,
+    Markdown,
+    Html,
+    Graph,
+}
+impl Format {
+    pub fn math(self) -> bool {
+        matches!(self, Self::Latex | Self::Markdown | Self::Html)
+    }
+    pub fn file_export(self) -> bool {
+        self.math() || matches!(self, Self::Graph)
+    }
+}
+#[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
+pub enum InputNotation {
+    Json,
+    Dsn,
+}
+#[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
+pub enum SolveNotation {
+    Text,
+    Dsn,
 }
 #[derive(Parser, Debug)]
 #[command(
@@ -38,12 +68,25 @@ pub struct Cli {
 }
 #[derive(Subcommand, Debug)]
 pub enum Command {
+    /// Open the local DSN browser workbench.
+    Serve {
+        #[arg(long, default_value_t = 8417)]
+        port: u16,
+    },
     Model {
         #[command(subcommand)]
         action: ModelAction,
     },
     Verify {
         input: String,
+        /// Read a typed DSN proposition from a UTF-8 file.
+        #[arg(long, value_enum, default_value = "json")]
+        input_notation: InputNotation,
+        /// Knowledge catalogue (KnowledgeUnit JSON array or single unit) used for the recorded
+        /// retrieval plans. Defaults to the bundled legacy catalogue. Proof generation still uses
+        /// the closed Lean recipe; retrieved Knowledge never changes a formal status.
+        #[arg(long)]
+        knowledge: Option<PathBuf>,
     },
     Proof {
         #[command(subcommand)]
@@ -63,12 +106,62 @@ pub enum Command {
     },
     Solve {
         problem: String,
+        /// Use 'dsn' for an equation in DSN notation.
+        #[arg(long, value_enum, default_value = "text")]
+        input_notation: SolveNotation,
+        /// Check a DSN solution set such as 'x \in \{1, 2\}'.
+        #[arg(long)]
+        check_solutions: Option<String>,
+        /// Display the roots in a DSN interval such as 'x \in [0, 1)'.
+        #[arg(long)]
+        within: Option<String>,
     },
-    /// Exact expressions, statistics, geometry, classical physics and finite quantum states from JSON.
+    /// Compute DSN polynomials, function values, linear systems, sums, and calculus.
+    Algebra {
+        expression: String,
+        /// Include type-checked IR for supported expressions, sums, derivatives and integrals.
+        #[arg(long)]
+        emit_ir: bool,
+    },
+    /// Compute from a JSON request or normalize an exact expression in DSN notation.
     Compute {
         input: PathBuf,
+        /// Use 'dsn' for an exact sum of rational and square-root terms.
+        #[arg(long, value_enum, default_value = "json")]
+        input_notation: InputNotation,
+        /// Render the verified result of a JSON request in DSN notation.
+        #[arg(long)]
+        dsn_output: bool,
+        /// Include type-checked IR for supported DSN expressions or a calculated density matrix.
+        #[arg(long)]
+        emit_ir: bool,
+    },
+    /// Verification-only binary64 density arithmetic; no inference or formal proof.
+    Numerical {
+        input: PathBuf,
+    },
+    /// Two-stage path: DSN computability first (IR decode, validate, DSN plan, Lean
+    /// translation), then Lean only for DSN-computable cases. INPUT is a request/obligation
+    /// JSON file, a directory of them, or `usm` (built-in fixtures).
+    Pipeline {
+        input: String,
+        #[arg(long)]
+        knowledge: Option<PathBuf>,
+        #[arg(long, value_enum, default_value = "auto")]
+        lean_isolation: LeanIsolation,
     },
     Doctor,
+}
+#[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
+pub enum LeanIsolation {
+    /// sandbox-exec when available (sealed Evidence), else Linux namespaces (unsealed).
+    Auto,
+    /// Require macOS sandbox-exec; sealed VerificationEvidence only.
+    Sealed,
+    /// Linux user/network/mount namespaces; unsealed build check, never Evidence.
+    LinuxUnsealed,
+    /// Stage 1 only.
+    Skip,
 }
 #[derive(Subcommand, Debug)]
 pub enum ModelAction {
@@ -78,8 +171,22 @@ pub enum ModelAction {
 }
 #[derive(Subcommand, Debug)]
 pub enum ProofAction {
-    Plan { input: PathBuf },
-    Counterexample { input: PathBuf },
+    Plan {
+        input: PathBuf,
+        /// Read a typed DSN proposition from a UTF-8 file.
+        #[arg(long, value_enum, default_value = "json")]
+        input_notation: InputNotation,
+        /// Knowledge catalogue (KnowledgeUnit JSON array or single unit). Defaults to the bundled
+        /// legacy catalogue; e.g. mirp/knowledge/usm_math_v0_1_1/catalogue/all_with_legacy.json.
+        #[arg(long)]
+        knowledge: Option<PathBuf>,
+        /// Display the typed goal and assumptions in DSN notation.
+        #[arg(long)]
+        dsn_output: bool,
+    },
+    Counterexample {
+        input: PathBuf,
+    },
 }
 #[derive(Subcommand, Debug)]
 pub enum KnowledgeAction {
@@ -304,9 +411,12 @@ pub fn safe_path(path: &Path) -> Result<()> {
     Ok(())
 }
 pub fn save(p: &Path, v: &impl Serialize) -> Result<()> {
-    safe_path(p)?;
     let bytes = serde_json::to_vec_pretty(v).map_err(|e| Error::new(9, e))?;
-    mathlang_verification::evidence::write_new(p, &bytes).map_err(|e| Error::new(8, e))
+    save_bytes(p, &bytes)
+}
+pub fn save_bytes(p: &Path, bytes: &[u8]) -> Result<()> {
+    safe_path(p)?;
+    mathlang_verification::evidence::write_new(p, bytes).map_err(|e| Error::new(8, e))
 }
 pub fn new_directory(p: &Path) -> Result<()> {
     safe_path(p)?;

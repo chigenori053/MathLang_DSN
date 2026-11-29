@@ -4,7 +4,7 @@ MathLang_DSN is a bounded mathematical reasoning model for MathLang. ReasonScrip
 
 ## Run
 
-Install [ReasonScript 0.5.6.5](https://github.com/chigenori053/ReasonScript) so `reason` is on `PATH`, and install Rust and Cargo. From the repository root:
+Install [ReasonScript 0.5.6.10](https://github.com/chigenori053/ReasonScript) so `reason` is on `PATH`, and install Rust and Cargo. From the repository root:
 
 ```sh
 reason --version
@@ -50,6 +50,10 @@ git diff --check
 
 The MIRP foundation, ProblemIntent validation, and knowledge-native runtime contracts are documented in [mirp/STATUS.md](mirp/STATUS.md), [mirp/PIF_REPORT.md](mirp/PIF_REPORT.md), and [mirp/KNOWLEDGE_RUNTIME_VALIDATION.md](mirp/KNOWLEDGE_RUNTIME_VALIDATION.md). Their historical validation figures describe the versions tested at the time. The project is licensed under Apache-2.0.
 
+## Quantum mechanics Knowledge
+
+[mirp/knowledge/qm_v0_1](mirp/knowledge/qm_v0_1/README.md) adds 60 quantum-mechanics KnowledgeUnits in the `PHYSICS` category on top of the USM mathematical pack. Concrete matrix and state claims are checked with exact rational arithmetic by `cargo test --manifest-path mirp/Cargo.toml --test quantum_knowledge`; general results are either anchored to kernel-checked USM propositions or recorded as `UNKNOWN`.
+
 ## Unified CLI v0.1
 
 Rust製 `mathlang` CLIの実装・インストール・検証結果は [docs/cli/README.md](docs/cli/README.md) を参照。
@@ -59,5 +63,9 @@ Rust製 `mathlang` CLIの実装・インストール・検証結果は [docs/cli
 
 座標平面の距離・内積・直交・三角形の面積、直線同士・直線と円・円同士の全交点も同じ `compute` 経路で利用できる。
 単位付きの等加速度運動、合力と加速度、一定力の仕事、運動エネルギー、仕事と運動エネルギーの整合判定も利用できる。1〜3次元の慣性系・直交Cartesian座標とNewtonian質点モデルを要求し、単位・座標系・必要な仮定を検査する。
-量子力学は1〜8次元の純粋状態・混合状態、正規化、内積、射影測定のBorn則、期待値、密度行列、ユニタリ変換を扱う。複素有理数と正の共通平方根係数で厳密計算し、共役・エルミート性・半正定値性・確率総和・トレースを検査する。
+量子力学は1〜32次元（USM-QRM-001拡張で8から拡大）の純粋状態・混合状態、正規化、内積、射影測定のBorn則、期待値、密度行列、ユニタリ変換を扱う。複素有理数と正の共通平方根係数で厳密計算し、共役・エルミート性・半正定値性・確率総和・トレースを検査する。
 座標の次元・退化・接触・一致を検査し、交点の完全性を元の方程式への代入と個数判定で確認する。
+
+## Quantum state realification
+
+`mathlang_dsn/quantum_real.rsn` evaluates seven candidate functions that map quantum-state results to exact real values (Born probabilities, Hermitian expectations, Pauli tomography, and others) against reality, ray invariance, separation, boundedness, and ensemble independence. Run `reason run --entry QuantumRealEvaluation --json --trace=off`; the evaluation and conclusions are in [docs/quantum/QUANTUM_REALIFICATION.md](docs/quantum/QUANTUM_REALIFICATION.md).

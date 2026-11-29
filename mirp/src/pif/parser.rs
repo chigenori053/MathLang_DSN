@@ -4,6 +4,9 @@ use crate::intent::{
     OperationIntent, Polynomial,
 };
 use crate::{stable_id, Provenance, SemanticState};
+use num_bigint::BigInt;
+use num_rational::BigRational as Q;
+use num_traits::{One, ToPrimitive, Zero};
 
 pub struct ParseOutcome {
     pub state: SemanticState,
@@ -12,6 +15,87 @@ pub struct ParseOutcome {
 
 /// Bounded English/Japanese instruction adapter. It does not guess unsupported syntax.
 pub fn parse_problem(text: &str) -> Result<ParseOutcome, String> {
+    parse_intent(text, None)
+}
+
+pub(crate) fn parse_dsn_equation(text: &str) -> Result<(ParseOutcome, BigInt), String> {
+    let (left, right) = text.split_once('=').ok_or("equation required")?;
+    let left = rational_polynomial(&parse_expression(left, true)?)?;
+    let right = rational_polynomial(&parse_expression(right, true)?)?;
+    let difference = left
+        .into_iter()
+        .zip(right)
+        .map(|(a, b)| a - b)
+        .collect::<Vec<_>>();
+    let multiplier = difference.iter().fold(BigInt::one(), |lcm, term| {
+        &lcm * Q::new(lcm.clone(), term.denom().clone()).denom()
+    });
+    let mut coefficients = [0; 3];
+    for (slot, term) in coefficients.iter_mut().zip(difference) {
+        *slot = (term * &multiplier)
+            .to_integer()
+            .to_i64()
+            .filter(|n| n.unsigned_abs() <= 1_000_000)
+            .ok_or("coefficient resource limit")?;
+    }
+    let parsed = parse_intent(text, Some(Polynomial { coefficients }))?;
+    Ok((parsed, multiplier))
+}
+
+fn rational_polynomial(expr: &Expr) -> Result<[Q; 3], String> {
+    fn multiply(left: [Q; 3], right: [Q; 3]) -> Result<[Q; 3], String> {
+        let mut terms: [Q; 5] = std::array::from_fn(|_| Q::zero());
+        for (i, a) in left.iter().enumerate() {
+            for (j, b) in right.iter().enumerate() {
+                terms[i + j] += a * b;
+            }
+        }
+        let [constant, linear, square, cube, fourth] = terms;
+        if !cube.is_zero() || !fourth.is_zero() {
+            return Err("expression exceeds quadratic scope".into());
+        }
+        Ok([constant, linear, square])
+    }
+    let terms = match expr {
+        Expr::Constant(n) => Ok([Q::from_integer((*n).into()), Q::zero(), Q::zero()]),
+        Expr::Variable => Ok([Q::zero(), Q::one(), Q::zero()]),
+        Expr::Add(a, b) | Expr::Subtract(a, b) => {
+            let mut left = rational_polynomial(a)?;
+            for (term, right) in left.iter_mut().zip(rational_polynomial(b)?) {
+                if matches!(expr, Expr::Add(..)) {
+                    *term += right;
+                } else {
+                    *term -= right;
+                }
+            }
+            Ok(left)
+        }
+        Expr::Multiply(a, b) => multiply(rational_polynomial(a)?, rational_polynomial(b)?),
+        Expr::Square(a) => {
+            let terms = rational_polynomial(a)?;
+            multiply(terms.clone(), terms)
+        }
+        Expr::Divide(a, b) => {
+            let [divisor, linear, square] = rational_polynomial(b)?;
+            if !linear.is_zero() || !square.is_zero() || divisor.is_zero() {
+                return Err("fraction denominator must be a nonzero rational constant".into());
+            }
+            Ok(rational_polynomial(a)?.map(|term| term / &divisor))
+        }
+        Expr::NamedVariable(_) | Expr::Power(..) => {
+            return Err("solve expects variable x and powers 1 or 2".into());
+        }
+    }?;
+    if terms
+        .iter()
+        .any(|q| q.numer().bits() > 4096 || q.denom().bits() > 4096)
+    {
+        return Err("rational polynomial intermediate exceeds 4096 bits".into());
+    }
+    Ok(terms)
+}
+
+fn parse_intent(text: &str, dsn_equation: Option<Polynomial>) -> Result<ParseOutcome, String> {
     let text = text.trim();
     if text.is_empty() {
         return Err("empty problem".into());
@@ -31,7 +115,13 @@ pub fn parse_problem(text: &str) -> Result<ParseOutcome, String> {
         .map_err(|e| e.to_string())?;
     let clean = text.trim_end_matches(['.', '。']).trim();
     let ambiguous = clean.starts_with("Solve or factor ") || clean.contains("または因数分解");
-    let (kind, body, qualifier) = if ambiguous {
+    let (kind, body, qualifier) = if dsn_equation.is_some() {
+        (
+            Some(OperationIntent::Solve),
+            "",
+            vec![IntentQualifier::AllSolutions],
+        )
+    } else if ambiguous {
         (None, "", vec![])
     } else if let Some(body) = clean.strip_prefix("Find all solutions of ") {
         (
@@ -127,9 +217,14 @@ pub fn parse_problem(text: &str) -> Result<ParseOutcome, String> {
         } else {
             (body, None)
         };
-        let equation = match kind {
-            OperationIntent::Solve | OperationIntent::Verify => parse_equation(math)?,
-            OperationIntent::Factor | OperationIntent::Expand => parse_polynomial(math)?,
+        let equation = match (dsn_equation, &kind) {
+            (Some(equation), _) => equation,
+            (None, OperationIntent::Solve | OperationIntent::Verify) => {
+                parse_equation(math, false)?
+            }
+            (None, OperationIntent::Factor | OperationIntent::Expand) => {
+                parse_polynomial(math, false)?
+            }
             _ => return Err("unsupported operation".into()),
         };
         let output_kind = match kind {
@@ -286,10 +381,10 @@ fn parse_constraint(text: &str) -> Result<ConstraintKind, String> {
     Err("unsupported constraint".into())
 }
 
-fn parse_equation(text: &str) -> Result<Polynomial, String> {
+fn parse_equation(text: &str, dsn: bool) -> Result<Polynomial, String> {
     let (left, right) = text.split_once('=').ok_or("equation required")?;
-    let a = parse_polynomial(left)?;
-    let b = parse_polynomial(right)?;
+    let a = parse_polynomial(left, dsn)?;
+    let b = parse_polynomial(right, dsn)?;
     let mut coefficients = [0; 3];
     for (i, slot) in coefficients.iter_mut().enumerate() {
         *slot = a.coefficients[i]
@@ -299,13 +394,8 @@ fn parse_equation(text: &str) -> Result<Polynomial, String> {
     Ok(Polynomial { coefficients })
 }
 
-fn parse_polynomial(text: &str) -> Result<Polynomial, String> {
-    let tokens = tokenize(text)?;
-    let mut cursor = 0;
-    let expression = parse_sum(&tokens, &mut cursor)?;
-    if cursor != tokens.len() {
-        return Err("trailing mathematical tokens".into());
-    }
+fn parse_polynomial(text: &str, dsn: bool) -> Result<Polynomial, String> {
+    let expression = parse_expression(text, dsn)?;
     let coefficients = expression
         .coefficients()
         .ok_or("expression exceeds quadratic scope")?;
@@ -321,7 +411,20 @@ fn parse_polynomial(text: &str) -> Result<Polynomial, String> {
     })
 }
 
-fn tokenize(text: &str) -> Result<Vec<String>, String> {
+pub(crate) fn parse_expression(text: &str, dsn: bool) -> Result<Expr, String> {
+    let tokens = tokenize(text, dsn)?;
+    if dsn && tokens.len() > 512 {
+        return Err("DSN equation side exceeds 512 tokens".into());
+    }
+    let mut cursor = 0;
+    let expression = parse_sum(&tokens, &mut cursor, dsn)?;
+    if cursor != tokens.len() {
+        return Err("trailing mathematical tokens".into());
+    }
+    Ok(expression)
+}
+
+fn tokenize(text: &str, dsn: bool) -> Result<Vec<String>, String> {
     let mut tokens = vec![];
     let chars: Vec<_> = text.chars().collect();
     let mut i = 0;
@@ -336,11 +439,55 @@ fn tokenize(text: &str) -> Result<Vec<String>, String> {
                 i += 1;
             }
             tokens.push(chars[start..i].iter().collect());
-        } else if chars[i] == '²' {
+        } else if dsn && chars[i..].starts_with(&['\\', 'c', 'd', 'o', 't']) {
+            tokens.push("*".into());
+            i += 5;
+            continue;
+        } else if dsn && chars[i..].starts_with(&['\\', 'f', 'r', 'a', 'c']) {
+            tokens.push(r"\frac".into());
+            i += 5;
+            continue;
+        } else if !dsn && chars[i] == '²' {
             tokens.push("^".into());
             tokens.push("2".into());
             i += 1;
-        } else if "x+-*()^".contains(chars[i]) {
+        } else if dsn && chars[i].is_ascii_alphabetic() {
+            let start = i;
+            i += 1;
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            let mut name: String = chars[start..i].iter().collect();
+            if name.ends_with('_') && chars.get(i) == Some(&'{') {
+                i += 1;
+                let digits = i;
+                while i < chars.len() && chars[i].is_ascii_digit() {
+                    i += 1;
+                }
+                if i == digits || chars.get(i) != Some(&'}') {
+                    return Err("expected a numeric subscript".into());
+                }
+                name.extend(&chars[digits..i]);
+                i += 1;
+            }
+            if tokens
+                .last()
+                .is_some_and(|previous: &String| previous.parse::<i64>().is_ok() || previous == "}")
+            {
+                tokens.push("*".into());
+            }
+            if name.len() > 80 {
+                return Err("identifier exceeds 80 characters".into());
+            }
+            tokens.push(name);
+            continue;
+        } else if "x+-()^".contains(chars[i])
+            || if dsn {
+                "{}".contains(chars[i])
+            } else {
+                chars[i] == '*'
+            }
+        {
             if chars[i] == 'x'
                 && tokens
                     .last()
@@ -357,12 +504,12 @@ fn tokenize(text: &str) -> Result<Vec<String>, String> {
     Ok(tokens)
 }
 
-fn parse_sum(t: &[String], p: &mut usize) -> Result<Expr, String> {
-    let mut left = parse_product(t, p)?;
+fn parse_sum(t: &[String], p: &mut usize, dsn: bool) -> Result<Expr, String> {
+    let mut left = parse_product(t, p, dsn)?;
     while matches!(t.get(*p).map(String::as_str), Some("+" | "-")) {
         let op = t[*p].as_str();
         *p += 1;
-        let right = parse_product(t, p)?;
+        let right = parse_product(t, p, dsn)?;
         left = if op == "+" {
             Expr::Add(Box::new(left), Box::new(right))
         } else {
@@ -372,40 +519,94 @@ fn parse_sum(t: &[String], p: &mut usize) -> Result<Expr, String> {
     Ok(left)
 }
 
-fn parse_product(t: &[String], p: &mut usize) -> Result<Expr, String> {
-    let mut left = parse_power(t, p)?;
+fn parse_product(t: &[String], p: &mut usize, dsn: bool) -> Result<Expr, String> {
+    let mut left = parse_power(t, p, dsn)?;
     while t.get(*p).map(String::as_str) == Some("*") {
         *p += 1;
-        left = Expr::Multiply(Box::new(left), Box::new(parse_power(t, p)?));
+        left = Expr::Multiply(Box::new(left), Box::new(parse_power(t, p, dsn)?));
     }
     Ok(left)
 }
 
-fn parse_power(t: &[String], p: &mut usize) -> Result<Expr, String> {
-    let mut left = parse_atom(t, p)?;
+fn parse_power(t: &[String], p: &mut usize, dsn: bool) -> Result<Expr, String> {
+    if dsn {
+        match t.get(*p).map(String::as_str) {
+            Some("-") => {
+                *p += 1;
+                return Ok(Expr::Subtract(
+                    Box::new(Expr::Constant(0)),
+                    Box::new(parse_power(t, p, dsn)?),
+                ));
+            }
+            Some("+") => {
+                *p += 1;
+                return parse_power(t, p, dsn);
+            }
+            _ => {}
+        }
+    }
+    let mut left = parse_atom(t, p, dsn)?;
     if t.get(*p).map(String::as_str) == Some("^") {
         *p += 1;
-        if t.get(*p).map(String::as_str) != Some("2") {
-            return Err("only square is supported".into());
+        if dsn {
+            let [open, exponent, close, ..] = &t[*p..] else {
+                return Err("expected exponent in braces".into());
+            };
+            if open != "{" || close != "}" {
+                return Err("expected exponent in braces".into());
+            }
+            let exponent = exponent
+                .parse::<u8>()
+                .ok()
+                .filter(|n| *n <= 5)
+                .ok_or("expected an integer exponent from 0 to 5")?;
+            *p += 3;
+            left = match exponent {
+                1 => left,
+                2 => Expr::Square(Box::new(left)),
+                _ => Expr::Power(Box::new(left), exponent),
+            };
+        } else {
+            if t.get(*p).map(String::as_str) != Some("2") {
+                return Err("only square is supported".into());
+            }
+            *p += 1;
+            left = Expr::Square(Box::new(left));
         }
-        *p += 1;
-        left = Expr::Square(Box::new(left));
     }
     Ok(left)
 }
 
-fn parse_atom(t: &[String], p: &mut usize) -> Result<Expr, String> {
+fn parse_atom(t: &[String], p: &mut usize, dsn: bool) -> Result<Expr, String> {
     let token = t.get(*p).ok_or("expected mathematical atom")?.as_str();
     *p += 1;
     match token {
         "x" => Ok(Expr::Variable),
+        name if dsn && name.starts_with(|c: char| c.is_ascii_alphabetic()) => {
+            Ok(Expr::NamedVariable(name.into()))
+        }
+        r"\frac" if dsn => {
+            let mut group = || -> Result<Expr, String> {
+                if t.get(*p).map(String::as_str) != Some("{") {
+                    return Err("expected '{' in fraction".into());
+                }
+                *p += 1;
+                let expr = parse_sum(t, p, dsn)?;
+                if t.get(*p).map(String::as_str) != Some("}") {
+                    return Err("expected '}' in fraction".into());
+                }
+                *p += 1;
+                Ok(expr)
+            };
+            Ok(Expr::Divide(Box::new(group()?), Box::new(group()?)))
+        }
         "-" => Ok(Expr::Subtract(
             Box::new(Expr::Constant(0)),
-            Box::new(parse_atom(t, p)?),
+            Box::new(parse_atom(t, p, dsn)?),
         )),
-        "+" => parse_atom(t, p),
+        "+" => parse_atom(t, p, dsn),
         "(" => {
-            let inner = parse_sum(t, p)?;
+            let inner = parse_sum(t, p, dsn)?;
             if t.get(*p).map(String::as_str) != Some(")") {
                 return Err("unclosed parenthesis".into());
             }

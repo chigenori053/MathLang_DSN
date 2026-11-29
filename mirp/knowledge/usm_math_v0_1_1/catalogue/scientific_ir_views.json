@@ -1,0 +1,116 @@
+[
+  {
+    "knowledge_id": "IR_RET_HS_LOG_EXP",
+    "category": "FUNCTION",
+    "subcategory": "USM_STAGE_1",
+    "knowledge_type": "THEOREM",
+    "pattern": {
+      "symbols": [],
+      "relations": [],
+      "properties": [
+        "KERNEL_CHECKED"
+      ]
+    },
+    "premises": [],
+    "conclusion": "{\"ForAll\":[\"x\",\"Real\",{\"Equality\":[{\"Ln\":{\"Exp\":{\"Variable\":\"x\"}}},{\"Variable\":\"x\"}]}]}",
+    "constraints": [],
+    "dependencies": [],
+    "applicable_goals": [
+      "FORMAL_MATHEMATICS"
+    ],
+    "applicable_rus": [],
+    "capabilities": [],
+    "priority": 0,
+    "provenance": {
+      "source_type": "lean_kernel_checked_ir_view",
+      "source_id": "USMMathKnowledge.HS_LOG_EXP:MathIR",
+      "source_span": null,
+      "parent_occurrence_ids": [],
+      "transformation": [],
+      "memory_id": null
+    },
+    "curriculum_level": "HIGH_SCHOOL_FOUNDATION",
+    "activation_metadata": {
+      "formal_status": "KERNEL_CHECKED",
+      "formal_source": {
+        "bundle_path": "formal/USMMathKnowledge/HighSchool.lean",
+        "line": 94,
+        "sha256": "0b0178f9f8957eb05da53c6af37bedff133015657b3f924458a6fa17e71036a6"
+      },
+      "formal_statement": {
+        "format": "Lean4.ElaboratedProposition.v1",
+        "constant": "USMMathKnowledge.HS_LOG_EXP",
+        "type": "∀ (x : ℝ), Real.log (Real.exp x) = x",
+        "binders": [
+          {
+            "type": "ℝ",
+            "name": "x",
+            "is_typeclass": false,
+            "is_proposition": false
+          }
+        ],
+        "conclusion": "Real.log (Real.exp x) = x"
+      },
+      "entry_kind": "EXACT_IR_RETRIEVAL_VIEW",
+      "related_topic_knowledge_id": "HS_LOG_EXP"
+    },
+    "runtime_rule_id": null
+  },
+  {
+    "knowledge_id": "IR_RET_HS_SIN_COS_SQUARE",
+    "category": "TRIGONOMETRY",
+    "subcategory": "USM_STAGE_1",
+    "knowledge_type": "THEOREM",
+    "pattern": {
+      "symbols": [],
+      "relations": [],
+      "properties": [
+        "KERNEL_CHECKED"
+      ]
+    },
+    "premises": [],
+    "conclusion": "{\"ForAll\":[\"x\",\"Real\",{\"Equality\":[{\"Add\":[{\"Power\":[{\"Sin\":{\"Variable\":\"x\"}},{\"Constant\":{\"Natural\":2}}]},{\"Power\":[{\"Cos\":{\"Variable\":\"x\"}},{\"Constant\":{\"Natural\":2}}]}]},{\"Constant\":{\"One\":\"Real\"}}]}]}",
+    "constraints": [],
+    "dependencies": [],
+    "applicable_goals": [
+      "FORMAL_MATHEMATICS"
+    ],
+    "applicable_rus": [],
+    "capabilities": [],
+    "priority": 0,
+    "provenance": {
+      "source_type": "lean_kernel_checked_ir_view",
+      "source_id": "USMMathKnowledge.HS_SIN_COS_SQUARE:MathIR",
+      "source_span": null,
+      "parent_occurrence_ids": [],
+      "transformation": [],
+      "memory_id": null
+    },
+    "curriculum_level": "HIGH_SCHOOL_FOUNDATION",
+    "activation_metadata": {
+      "formal_status": "KERNEL_CHECKED",
+      "formal_source": {
+        "bundle_path": "formal/USMMathKnowledge/HighSchool.lean",
+        "line": 45,
+        "sha256": "0b0178f9f8957eb05da53c6af37bedff133015657b3f924458a6fa17e71036a6"
+      },
+      "formal_statement": {
+        "format": "Lean4.ElaboratedProposition.v1",
+        "constant": "USMMathKnowledge.HS_SIN_COS_SQUARE",
+        "type": "∀ (a : ℝ), Real.sin a ^ 2 + Real.cos a ^ 2 = 1",
+        "binders": [
+          {
+            "type": "ℝ",
+            "name": "a",
+            "is_typeclass": false,
+            "is_proposition": false
+          }
+        ],
+        "conclusion": "Real.sin a ^ 2 + Real.cos a ^ 2 = 1"
+      },
+      "entry_kind": "EXACT_IR_RETRIEVAL_VIEW",
+      "related_topic_knowledge_id": "HS_SIN_COS_SQUARE"
+    },
+    "runtime_rule_id": null
+  }
+]

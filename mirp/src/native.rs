@@ -13,6 +13,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as Json};
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,8 +90,18 @@ pub struct ProblemEvaluation {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuadraticRoot {
+    pub numerator: i64,
+    pub radical_coefficient: i64,
+    pub radicand: i64,
+    pub denominator: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MathLangResult {
     pub answer: Option<Vec<i64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exact_answer: Option<Vec<QuadraticRoot>>,
     pub status: ReasoningStatus,
     pub problem_evaluation: ProblemEvaluation,
     pub trace: Vec<NativeTrace>,
@@ -113,6 +124,7 @@ pub struct MathProblemContext {
     knowledge_decisions: Vec<KnowledgeDecision>,
     active_knowledge: Option<KnowledgeActivation>,
     capabilities: RuntimeCapabilityRegistry,
+    allow_exact_roots: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -252,6 +264,7 @@ impl MathProblemContext {
             knowledge_decisions: vec![],
             active_knowledge: None,
             capabilities: RuntimeCapabilityRegistry::quadratic(),
+            allow_exact_roots: false,
         };
         if let Some(coefficients) = recognized {
             context.native_step(
@@ -763,6 +776,50 @@ impl MathProblemContext {
             {
                 return self.execute(Some(Strategy::QuadraticFormula));
             }
+            if self.allow_exact_roots
+                && self.plan.constraints.is_empty()
+                && activation.capability_id == "SOLVE_QUADRATIC"
+                && native_status == "SOLVED"
+            {
+                let roots = verified_formula_roots(&poly, &trace.ruo["result"]["roots"])
+                    .ok_or("EXACT_ROOT_VERIFICATION_FAILED")?;
+                let verification = self.native_step(
+                    "ExactRootValidationRU",
+                    "QuadraticSolveRUS",
+                    json!({"roots": roots, "verified": true, "execution_ruo_ref": trace.ruo_ref}),
+                );
+                self.record(
+                    "solution_set",
+                    Value::Set(
+                        roots
+                            .iter()
+                            .map(|root| {
+                                Value::Vector(
+                                    [
+                                        root.numerator,
+                                        root.radical_coefficient,
+                                        root.radicand,
+                                        root.denominator,
+                                    ]
+                                    .into_iter()
+                                    .map(Value::Integer)
+                                    .collect(),
+                                )
+                            })
+                            .collect(),
+                    ),
+                    &verification,
+                )?;
+                let mut result = self.result(
+                    None,
+                    ReasoningStatus::Complete,
+                    "VALID",
+                    "SATISFIED",
+                    "SATISFIED",
+                );
+                result.exact_answer = Some(roots);
+                return Ok(self.finish(result));
+            }
             let result = self.result(
                 None,
                 ReasoningStatus::Unknown,
@@ -932,6 +989,7 @@ impl MathProblemContext {
         };
         MathLangResult {
             answer,
+            exact_answer: None,
             status,
             problem_evaluation: ProblemEvaluation {
                 mathematical_status: math.into(),
@@ -980,6 +1038,57 @@ impl MathProblemContext {
     }
 }
 
+fn verified_formula_roots(poly: &Polynomial, candidates: &Json) -> Option<Vec<QuadraticRoot>> {
+    if !poly.supported() || poly.coefficients[2] == 0 {
+        return None;
+    }
+    let [c, b, a] = poly.coefficients.map(i128::from);
+    let discriminant = b * b - 4 * a * c;
+    if discriminant < 0 {
+        return None;
+    }
+    let roots: Vec<QuadraticRoot> = serde_json::from_value(candidates.clone()).ok()?;
+    if roots.len() != if discriminant == 0 { 1 } else { 2 } {
+        return None;
+    }
+    let mut branches = Vec::new();
+    // The two roots of (2ax + b)^2 = D must lie on opposite sides of -b/(2a).
+    for root in roots {
+        let d = i128::from(root.denominator);
+        if d <= 0 || d > (2 * a).abs() {
+            return None;
+        }
+        let offset = 2 * a * i128::from(root.numerator) + b * d;
+        let expected = Some(discriminant * d * d);
+        let branch = if root.radical_coefficient == 0 {
+            if offset.checked_mul(offset) != expected {
+                return None;
+            }
+            (offset * a.signum()).cmp(&0)
+        } else {
+            let radical = 2 * a * i128::from(root.radical_coefficient);
+            if offset != 0
+                || root.radicand <= 1
+                || radical
+                    .checked_mul(radical)
+                    .and_then(|square| square.checked_mul(i128::from(root.radicand)))
+                    != expected
+            {
+                return None;
+            }
+            root.radical_coefficient.cmp(&0)
+        };
+        branches.push((branch, root));
+    }
+    branches.sort_by_key(|(branch, _)| *branch);
+    match branches.as_slice() {
+        [(Ordering::Equal, _)] | [(Ordering::Less, _), (Ordering::Greater, _)] => {
+            Some(branches.into_iter().map(|(_, root)| root).collect())
+        }
+        _ => None,
+    }
+}
+
 fn polynomial_value(poly: &Polynomial) -> Value {
     Value::Vector(poly.coefficients.into_iter().map(Value::Integer).collect())
 }
@@ -1012,4 +1121,49 @@ pub fn solve_problem_with_memory(
     let mut context = MathProblemContext::with_memory(parsed.definition, parsed.state, memory)?;
     let result = context.execute(None)?;
     Ok((result, context.semantic_state, context.plan))
+}
+
+pub fn solve_dsn_equation(
+    text: &str,
+) -> Result<(MathLangResult, SemanticState, ReasoningPlan), String> {
+    let (parsed, multiplier) = crate::pif::parser::parse_dsn_equation(text)?;
+    let mut context =
+        MathProblemContext::with_memory(parsed.definition, parsed.state, MemorySpace::new())?;
+    context.allow_exact_roots = true;
+    if multiplier != 1.into() {
+        context.native_step(
+            "ClearDenominatorsRU",
+            "QuadraticSolveRUS",
+            json!({"equation": text.trim(), "multiplier": multiplier.to_string()}),
+        );
+    }
+    let result = context.execute(None)?;
+    Ok((result, context.semantic_state, context.plan))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_root_verification_requires_two_distinct_valid_branches() {
+        let poly = Polynomial {
+            coefficients: [-2, 0, 1],
+        };
+        let root = |k: i64, r: i64, d: i64| json!({"numerator": 0, "radical_coefficient": k, "radicand": r, "denominator": d});
+        let negative = root(-1, 2, 1);
+        let positive = root(1, 2, 1);
+        let verified = verified_formula_roots(&poly, &json!([positive, negative])).unwrap();
+        assert_eq!(verified[0].radical_coefficient, -1);
+        assert_eq!(verified[1].radical_coefficient, 1);
+        for bad in [
+            json!([negative]),
+            json!([negative, negative]),
+            json!([negative, root(1, 3, 1)]),
+            json!([negative, root(1, 2, 0)]),
+            json!([negative, root(i64::MAX, i64::MAX, 1)]),
+        ] {
+            assert!(verified_formula_roots(&poly, &bad).is_none());
+        }
+    }
 }

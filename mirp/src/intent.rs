@@ -58,6 +58,9 @@ pub enum AlgebraExpression {
     Subtract(Box<Self>, Box<Self>),
     Multiply(Box<Self>, Box<Self>),
     Square(Box<Self>),
+    Divide(Box<Self>, Box<Self>),
+    NamedVariable(String),
+    Power(Box<Self>, u8),
 }
 
 impl AlgebraExpression {
@@ -97,6 +100,17 @@ impl AlgebraExpression {
                 let p = a.coefficients()?;
                 multiply(p, p)
             }
+            Self::Divide(a, b) => {
+                let [divisor, 0, 0] = b.coefficients()? else {
+                    return None;
+                };
+                let p = a.coefficients()?;
+                if p.iter().any(|n| n.checked_rem(divisor) != Some(0)) {
+                    return None;
+                }
+                Some(p.map(|n| n / divisor))
+            }
+            Self::NamedVariable(_) | Self::Power(..) => None,
         }
     }
 }

@@ -8,6 +8,7 @@ use std::fmt;
 use std::fs;
 use std::path::Path;
 
+pub mod algebra;
 pub mod calculation;
 pub mod capability;
 pub mod exact;

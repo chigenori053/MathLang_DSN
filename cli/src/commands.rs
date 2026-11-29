@@ -1,5 +1,9 @@
 use crate::*;
 use mathlang_mirp::knowledge::{KnowledgeSpace, KnowledgeUnit};
+use mathlang_mirp::{
+    algebra::{scientific::uses_scientific, AlgebraAnswer},
+    calculation::{CalculationAnswer, CalculationRequest},
+};
 use mathlang_verification::{
     counterexample, dsn,
     evidence::{ModelRegistry, VerificationEvidence},
@@ -26,6 +30,65 @@ fn request(p: &Path) -> Result<Request> {
             refutation: false,
         })
     }
+}
+fn dsn_request(p: &Path) -> Result<Request> {
+    let bytes = fs::read(p).map_err(|e| Error::new(8, e))?;
+    let source = std::str::from_utf8(&bytes).map_err(|e| Error::new(2, e))?;
+    if source.trim_start().starts_with(r"\int")
+        && mathlang_mirp::algebra::CalculusInput::parse(source)
+            .is_ok_and(|input| input.is_antiderivative())
+    {
+        if source.len() > 8192 {
+            return Err(Error::new(6, "DSN proposition exceeds 8192 bytes"));
+        }
+        let mut computed = json!({"result": {}});
+        run_algebra(source, false, true, &mut computed)?;
+        return decode(computed["result"]["proof_request"].take());
+    }
+    Ok(Request {
+        obligation: formula_input::obligation(source)?,
+        recipe: lean::Recipe::Auto,
+        refutation: false,
+    })
+}
+fn knowledge_units(p: &Path) -> Result<Vec<KnowledgeUnit>> {
+    let v: Value = read(p)?;
+    if v.is_array() {
+        decode(v)
+    } else {
+        Ok(vec![decode(v)?])
+    }
+}
+/// The bundled legacy catalogue unless an explicit catalogue is supplied. An explicit catalogue
+/// replaces the legacy one; use a cumulative pack (e.g. `all_with_legacy.json`) to keep both.
+fn knowledge_space(p: Option<&Path>) -> Result<(KnowledgeSpace, Value)> {
+    let Some(p) = p else {
+        return Ok((KnowledgeSpace::legacy(), json!("bundled:legacy")));
+    };
+    let mut space = KnowledgeSpace::empty();
+    space
+        .register_batch(knowledge_units(p)?)
+        .map_err(|x| Error::new(3, x))?;
+    Ok((space, json!(p)))
+}
+fn knowledge_summary(space: &KnowledgeSpace, source: Value) -> Value {
+    let formal = space
+        .units()
+        .filter(|u| dsn::knowledge_retrieval_key(u).is_some())
+        .count();
+    let mut formats = BTreeMap::<String, usize>::new();
+    for u in space.units() {
+        let format = if dsn::knowledge_retrieval_key(u).is_some() {
+            "MathIR".to_string()
+        } else {
+            serde_json::from_str::<Value>(&u.conclusion)
+                .ok()
+                .and_then(|v| v["format"].as_str().map(String::from))
+                .unwrap_or_else(|| "DESCRIPTIVE_TEXT".into())
+        };
+        *formats.entry(format).or_default() += 1;
+    }
+    json!({"source":source,"units":space.len(),"formal_ir_conclusions":formal,"conclusion_formats":formats,"note":"Only MathIR conclusions are matched against proof goals; Lean statement records and descriptive text are not retrieval keys.","revision":mathlang_verification::hash(&space.units().map(|u|(u.knowledge_id.clone(),u.occurrence_id())).collect::<Vec<_>>())})
 }
 fn validate(o: &ProofObligation) -> Result<()> {
     o.validate().map_err(|e| Error::new(3, e))
@@ -83,8 +146,265 @@ fn resource_error(message: String) -> Error {
     Error::new(code, message)
 }
 
-pub fn execute(cli: &Cli, config: &Config, e: &mut Value) -> Result<()> {
+fn run_matrix_ir(source: &str, e: &mut Value) -> Result<()> {
+    if source.len() > 8192 {
+        return Err(Error::new(6, "DSN expression exceeds 8192 bytes"));
+    }
+    let expression = if source.contains('=') {
+        formula_input::obligation(source)?.goal
+    } else {
+        crate::matrix_input::term(source)?
+    };
+    let ty = ir::Context::default()
+        .infer(&expression)
+        .map_err(|e| Error::new(3, e))?;
+    e["result"] = json!({
+        "math_ir": {"expression": &expression, "type": ty},
+        "verification": {"status": "SYMBOLIC"},
+        "dsn_notation": formula_display::render(&expression)
+    });
+    Ok(())
+}
+
+fn density_trace_request(e: &mut Value) -> Result<()> {
+    use mathlang_mirp::quantum::{QuantumOutcome, QuantumState};
+    let answer: CalculationAnswer =
+        serde_json::from_value(e["result"]["answer"].clone()).map_err(|e| Error::new(9, e))?;
+    let entries = match answer {
+        CalculationAnswer::Quantum { result } => match result.outcome {
+            QuantumOutcome::DensityMatrix { state, .. }
+            | QuantumOutcome::Mix { state, .. }
+            | QuantumOutcome::Unitary {
+                state: QuantumState::Mixed(state),
+                ..
+            } => Some(state.entries),
+            _ => None,
+        },
+        _ => None,
+    }
+    .ok_or_else(|| Error::new(4, "--emit-ir for JSON requires a calculated density matrix"))?;
+    // Lean derives the trace from these entries. The calculation's reported trace is not a premise.
+    let goal = ir::MathExpr::eq(
+        ir::MathExpr::Trace(Box::new(ir::MathExpr::Constant(
+            ir::Constant::MatrixLiteral(entries),
+        ))),
+        ir::MathExpr::Constant(ir::Constant::One(ir::MathType::Complex)),
+    );
+    let obligation = formula_input::from_goal(goal);
+    validate(&obligation)?;
+    e["result"]["math_ir"] =
+        json!({"expression": &obligation.goal, "type": ir::MathType::Proposition});
+    e["result"]["proof_request"] = json!(Request {
+        obligation,
+        recipe: lean::Recipe::Auto,
+        refutation: false,
+    });
+    Ok(())
+}
+
+fn run_algebra(source: &str, math_output: bool, emit_ir: bool, e: &mut Value) -> Result<()> {
+    if emit_ir && crate::matrix_input::uses_matrix_notation(source, &BTreeMap::new()) {
+        return run_matrix_ir(source, e);
+    }
+    let mut child = Process::new(std::env::current_exe().map_err(|e| Error::new(5, e))?);
+    child.arg("__algebra-worker");
+    let output = crate::process::capture_with_input(
+        &mut child,
+        std::time::Duration::from_secs(300),
+        Some(source.as_bytes().to_vec()),
+    )?;
+    e["result"] = serde_json::from_slice(&output.stdout).map_err(|e| Error::new(5, e))?;
+    if !output.status.success() {
+        return Err(Error::new(
+            output.status.code().unwrap_or(5),
+            &e["result"]["diagnostic"],
+        ));
+    }
+    let answer =
+        serde_json::from_value(e["result"]["answer"].clone()).map_err(|e| Error::new(9, e))?;
+    if let AlgebraAnswer::Scientific { result } = &answer {
+        if let Some(equal) = result.claim.as_ref().and_then(|claim| claim.equal) {
+            e["result"]["relation_holds"] = json!(equal);
+        }
+        if emit_ir {
+            if result.name.is_some() {
+                return Err(Error::new(
+                    4,
+                    "--emit-ir supports scientific expressions and equalities",
+                ));
+            }
+            let expression = ir::from_scientific(&result.expression);
+            let expression = match &result.claim {
+                Some(claim) => ir::MathExpr::eq(expression, ir::from_scientific(&claim.right)),
+                None => expression,
+            };
+            let mut context = ir::Context::default();
+            if let Some(variable) = &result.variable {
+                context
+                    .variables
+                    .insert(variable.clone(), ir::MathType::Real);
+            }
+            let ty = context.infer(&expression).map_err(|e| Error::new(3, e))?;
+            e["result"]["math_ir"] = json!({"expression": expression, "type": ty});
+            if !context.variables.is_empty() {
+                e["result"]["math_ir"]["context"] = json!(context);
+            }
+        }
+    } else if e["result"]["trace"]["operation"] == "SUM" {
+        if let Some(holds) = e["result"]["trace"]["relation_holds"].as_bool() {
+            e["result"]["relation_holds"] = json!(holds);
+        }
+        if emit_ir {
+            let expression = formula_input::finite_sum(source, &BTreeMap::new())?;
+            let ty = ir::Context::default()
+                .infer(&expression)
+                .map_err(|e| Error::new(3, e))?;
+            e["result"]["math_ir"] = json!({"expression": expression, "type": ty});
+        }
+    } else if matches!(
+        e["result"]["trace"]["operation"].as_str(),
+        Some("DIFFERENTIATE" | "DEFINITE_INTEGRAL")
+    ) {
+        if let Some(holds) = e["result"]["trace"]["relation_holds"].as_bool() {
+            e["result"]["relation_holds"] = json!(holds);
+        }
+        if emit_ir {
+            let slope = if e["result"]["trace"]["operation"] == "DIFFERENTIATE" {
+                mathlang_mirp::algebra::derivative_value(&answer).map_err(|e| Error::new(4, e))?
+            } else {
+                None
+            };
+            let expression = formula_input::calculus(source, slope)?;
+            let ty = ir::Context::default()
+                .infer(&expression)
+                .map_err(|e| Error::new(3, e))?;
+            e["result"]["math_ir"] = json!({"expression": expression, "type": ty});
+        }
+    } else if emit_ir && e["result"]["trace"]["operation"] == "ANTIDERIVATIVE" {
+        let obligation = formula_input::antiderivative(source, &answer)?;
+        e["result"]["math_ir"] =
+            json!({"expression": &obligation.goal, "type": ir::MathType::Proposition});
+        e["result"]["proof_request"] = json!(Request {
+            obligation,
+            recipe: lean::Recipe::Antiderivative,
+            refutation: false,
+        });
+    } else if emit_ir {
+        return Err(Error::new(
+            4,
+            "--emit-ir supports finite sums, first derivatives, integrals and scientific expressions",
+        ));
+    }
+    e["result"]["dsn_notation"] = json!(notation::render_algebra(&answer, math_output));
+    Ok(())
+}
+
+pub(crate) fn compute_dsn(source: &str, emit_ir: bool, e: &mut Value) -> Result<()> {
+    if emit_ir && crate::matrix_input::uses_matrix_notation(source, &BTreeMap::new()) {
+        return run_matrix_ir(source, e);
+    }
+    if [r"\sum", r"\frac{d}", r"\int"]
+        .iter()
+        .any(|prefix| source.trim_start().starts_with(prefix))
+        || uses_scientific(source)
+    {
+        return run_algebra(source, true, emit_ir, e);
+    }
+    let parsed = notation::parse_exact(source)?;
+    let (request, relation) = parsed.calculation()?;
+    let math_ir = if emit_ir {
+        let expression = parsed.math_ir();
+        let ty = ir::Context::default()
+            .infer(&expression)
+            .map_err(|e| Error::new(3, e))?;
+        Some(json!({"expression": expression, "type": ty}))
+    } else {
+        None
+    };
+    run_compute(request, relation, true, e)?;
+    if let Some(math_ir) = math_ir {
+        e["result"]["math_ir"] = math_ir;
+    }
+    Ok(())
+}
+
+fn run_compute(
+    request: CalculationRequest,
+    relation: Option<notation::Comparison>,
+    render_math: bool,
+    e: &mut Value,
+) -> Result<()> {
+    request.validate().map_err(|e| Error::new(4, e))?;
+    let mut child = Process::new(std::env::current_exe().map_err(|e| Error::new(5, e))?);
+    // The request travels over stdin: large matrices exceed the per-argument argv limit.
+    child.args(["__compute-worker", "-"]);
+    let body = serde_json::to_vec(&request).map_err(|e| Error::new(9, e))?;
+    let output = crate::process::capture_with_input(
+        &mut child,
+        std::time::Duration::from_secs(300),
+        Some(body),
+    )?;
+    e["result"] = serde_json::from_slice(&output.stdout).map_err(|e| Error::new(5, e))?;
+    if !output.status.success() {
+        return Err(Error::new(
+            output
+                .status
+                .code()
+                .filter(|c| (2..=9).contains(c))
+                .unwrap_or(5),
+            format!("calculation failed: {}", e["result"]["diagnostic"]),
+        ));
+    }
+    if render_math {
+        let answer =
+            serde_json::from_value(e["result"]["answer"].clone()).map_err(|e| Error::new(9, e))?;
+        if let (Some(relation), CalculationAnswer::ExactComparison { comparison }) =
+            (relation, &answer)
+        {
+            e["result"]["relation_holds"] = json!(relation.holds(comparison.ordering.clone()));
+        }
+        e["result"]["dsn_notation"] = json!(calculation_display::render(&answer));
+    }
+    Ok(())
+}
+
+pub fn execute(cli: &Cli, config: &Config, format: Format, e: &mut Value) -> Result<()> {
+    if matches!(format, Format::Graph)
+        && !matches!(
+            cli.command,
+            Command::Algebra { .. }
+                | Command::Solve {
+                    input_notation: SolveNotation::Dsn,
+                    ..
+                }
+        )
+    {
+        return Err(Error::new(4, "graph export requires algebra or DSN solve"));
+    }
+    if format.math()
+        && !matches!(
+            cli.command,
+            Command::Algebra { .. }
+                | Command::Compute { .. }
+                | Command::Solve {
+                    input_notation: SolveNotation::Dsn,
+                    ..
+                }
+                | Command::Proof {
+                    action: ProofAction::Plan { .. }
+                }
+                | Command::Verify { .. }
+        )
+    {
+        return Err(Error::new(
+            4,
+            "math export requires compute, algebra, DSN solve, proof plan, or verify",
+        ));
+    }
     match &cli.command {
+        Command::Serve { .. } => {
+            return Err(Error::new(9, "serve runs outside the command envelope"))
+        }
         Command::Model { action } => {
             let (input, op) = match action {
                 ModelAction::Check { input } => (input, "check"),
@@ -101,27 +421,96 @@ pub fn execute(cli: &Cli, config: &Config, e: &mut Value) -> Result<()> {
                 _ => json!({"model":m,"content_hash":m.content_hash()}),
             };
         }
-        Command::Verify { input } => verify(cli, config, e, input)?,
+        Command::Verify {
+            input,
+            knowledge,
+            input_notation,
+        } => verify(
+            cli,
+            config,
+            e,
+            input,
+            knowledge.as_deref(),
+            *input_notation == InputNotation::Dsn,
+            format.math(),
+        )?,
         Command::Proof { action } => {
-            let (input, plan) = match action {
-                ProofAction::Plan { input } => (input, true),
-                ProofAction::Counterexample { input } => (input, false),
+            let (input, plan, knowledge, dsn_output, dsn_input) = match action {
+                ProofAction::Plan {
+                    input,
+                    knowledge,
+                    dsn_output,
+                    input_notation,
+                } => (
+                    input,
+                    true,
+                    knowledge.as_deref(),
+                    *dsn_output,
+                    *input_notation == InputNotation::Dsn,
+                ),
+                ProofAction::Counterexample { input } => (input, false, None, false, false),
             };
-            let r = request(input)?;
+            let r = if dsn_input {
+                dsn_request(input)?
+            } else {
+                request(input)?
+            };
             validate(&r.obligation)?;
             set_obligation(e, &r.obligation);
             e["formal_status"] = json!(FormalStatus::Unknown);
             e["result"] = if plan {
-                json!(dsn::plan(&r.obligation, &KnowledgeSpace::legacy(), 1000)
-                    .map_err(resource_error)?)
+                let (space, _) = knowledge_space(knowledge)?;
+                json!(dsn::plan(&r.obligation, &space, 1000).map_err(resource_error)?)
             } else {
                 json!({"obligation":r.obligation,"candidates":counterexample::search_finite(&r.obligation,1000).map_err(resource_error)?,"note":"Candidates only; REFUTED requires verify with a checked whole-statement negation."})
             };
+            if dsn_input {
+                e["result"]["obligation"] = json!(r.obligation);
+                e["result"]["lean_statement"] =
+                    json!(lean::statement(&r.obligation, false).map_err(resource_error)?);
+            }
+            if dsn_output || format.math() {
+                e["result"]["dsn_notation"] = json!(render_obligations([&r.obligation]));
+            }
         }
-        Command::Solve { problem } => {
+        Command::Solve {
+            problem,
+            input_notation,
+            check_solutions,
+            within,
+        } => {
+            let dsn = *input_notation == SolveNotation::Dsn;
+            if dsn && problem.trim_start().starts_with(r"\begin{cases}") {
+                if check_solutions.is_some() || within.is_some() {
+                    return Err(Error::new(
+                        4,
+                        "solution-set and interval flags require a quadratic equation",
+                    ));
+                }
+                return run_algebra(problem, format.math(), false, e);
+            }
+            if !dsn && (check_solutions.is_some() || within.is_some()) {
+                return Err(Error::new(
+                    2,
+                    "--check-solutions and --within require --input-notation dsn",
+                ));
+            }
+            let submitted = check_solutions
+                .as_deref()
+                .map(notation::parse_solution_set)
+                .transpose()?;
+            let interval = within
+                .as_deref()
+                .map(notation::parse_interval)
+                .transpose()?;
+            let worker = if dsn {
+                "__solve-dsn-worker"
+            } else {
+                "__solve-worker"
+            };
             let binary = std::env::current_exe().map_err(|x| Error::new(5, x))?;
             let mut child = Process::new(binary);
-            child.args(["__solve-worker", problem]);
+            child.args([worker, problem]);
             let output = crate::process::capture(&mut child, std::time::Duration::from_secs(300))?;
             e["result"] = serde_json::from_slice(&output.stdout).map_err(|x| {
                 Error::new(
@@ -142,26 +531,81 @@ pub fn execute(cli: &Cli, config: &Config, e: &mut Value) -> Result<()> {
                     "existing MIRP solver did not complete; inspect result diagnostics",
                 ));
             }
+            if dsn {
+                let result = serde_json::from_value(e["result"]["result"].clone())
+                    .map_err(|e| Error::new(9, e))?;
+                let mut text = notation::render_solution(&result)?;
+                if submitted.is_some() || interval.is_some() {
+                    let roots = notation::solution_expressions(&result)?;
+                    if let Some(submitted) = submitted {
+                        let matches =
+                            mathlang_mirp::exact::equal_expression_sets(&roots, &submitted)
+                                .map_err(|e| Error::new(4, e))?;
+                        e["result"]["solution_check"] = json!({"matches":matches});
+                        text.push_str(if matches {
+                            "\n\\text{提出した解集合は一致}"
+                        } else {
+                            "\n\\text{提出した解集合は不一致}"
+                        });
+                    }
+                    if let Some(interval) = interval {
+                        let mut values = Vec::new();
+                        for root in roots {
+                            if interval.contains(&root)? {
+                                values.push(notation::render(&root));
+                            }
+                        }
+                        let restricted = notation::solution_set(values);
+                        e["result"]["interval_solutions"] = json!(restricted);
+                        text.push_str(&format!("\n\\text{{指定区間内の解}}\\quad {restricted}"));
+                    }
+                }
+                e["result"]["dsn_notation"] = json!(text);
+            }
         }
-        Command::Compute { input } => {
-            let request: mathlang_mirp::calculation::CalculationRequest = read(input)?;
+        Command::Algebra {
+            expression,
+            emit_ir,
+        } => run_algebra(expression, format.math(), *emit_ir, e)?,
+        Command::Numerical { input } => {
+            let request: mathlang_verification::numerical::Request = read(input)?;
             request.validate().map_err(|e| Error::new(4, e))?;
             let mut child = Process::new(std::env::current_exe().map_err(|e| Error::new(5, e))?);
             child.args([
-                "__compute-worker",
+                "__numerical-worker",
                 &serde_json::to_string(&request).map_err(|e| Error::new(9, e))?,
             ]);
             let output = crate::process::capture(&mut child, std::time::Duration::from_secs(300))?;
             e["result"] = serde_json::from_slice(&output.stdout).map_err(|e| Error::new(5, e))?;
             if !output.status.success() {
                 return Err(Error::new(
-                    output
-                        .status
-                        .code()
-                        .filter(|c| (2..=9).contains(c))
-                        .unwrap_or(5),
-                    format!("calculation failed: {}", e["result"]["diagnostic"]),
+                    9,
+                    "independent floating-point calculation check failed",
                 ));
+            }
+        }
+        Command::Compute {
+            input,
+            input_notation,
+            dsn_output,
+            emit_ir,
+        } => {
+            let (request, relation): (CalculationRequest, _) = match input_notation {
+                InputNotation::Json => (read(input)?, None),
+                InputNotation::Dsn => {
+                    let bytes = fs::read(input).map_err(|e| Error::new(8, e))?;
+                    let source = std::str::from_utf8(&bytes).map_err(|e| Error::new(2, e))?;
+                    return compute_dsn(source, *emit_ir, e);
+                }
+            };
+            run_compute(
+                request,
+                relation,
+                *dsn_output || *input_notation == InputNotation::Dsn || format.math(),
+                e,
+            )?;
+            if *emit_ir {
+                density_trace_request(e)?;
             }
         }
         Command::Knowledge { action } => match action {
@@ -169,15 +613,8 @@ pub fn execute(cli: &Cli, config: &Config, e: &mut Value) -> Result<()> {
                 return Err(Error::new(4, "Knowledge update is OUT_OF_SCOPE in v0.1"))
             }
             KnowledgeAction::Inspect { input } => {
-                let v: Value = read(input)?;
-                let mut space = KnowledgeSpace::empty();
-                let units: Vec<KnowledgeUnit> = if v.is_array() {
-                    decode(v)?
-                } else {
-                    vec![decode(v)?]
-                };
-                space.register_batch(units).map_err(|x| Error::new(3, x))?;
-                e["result"] = json!({"knowledge":space.units().map(|u|json!({"unit":u,"occurrence_id":u.occurrence_id(),"revision":1,"revision_scope":"initial import; historical revision requires ModelRegistry"})).collect::<Vec<_>>()});
+                let (space, source) = knowledge_space(Some(input))?;
+                e["result"] = json!({"knowledge":space.units().map(|u|json!({"unit":u,"occurrence_id":u.occurrence_id(),"formal_retrieval":dsn::knowledge_retrieval_key(u).is_some(),"revision":1,"revision_scope":"initial import; historical revision requires ModelRegistry"})).collect::<Vec<_>>(),"summary":knowledge_summary(&space,source)});
             }
             KnowledgeAction::Impact { input, revision } => {
                 if *revision == 0 {
@@ -282,6 +719,11 @@ pub fn execute(cli: &Cli, config: &Config, e: &mut Value) -> Result<()> {
             }
         }
         Command::Doctor => e["result"] = doctor(config),
+        Command::Pipeline {
+            input,
+            knowledge,
+            lean_isolation,
+        } => pipeline(cli, config, e, input, knowledge.as_deref(), *lean_isolation)?,
     }
     Ok(())
 }
@@ -361,8 +803,34 @@ fn compare_evidence(
     }
     Ok(json!({"left":refs(a,ap),"right":refs(b,bp)}))
 }
-fn verify(cli: &Cli, config: &Config, e: &mut Value, input: &str) -> Result<()> {
-    let cases = if input == "usm" {
+fn render_obligations<'a>(obligations: impl IntoIterator<Item = &'a ProofObligation>) -> String {
+    obligations
+        .into_iter()
+        .flat_map(|o| {
+            o.assumptions
+                .iter()
+                .map(|a| &a.proposition)
+                .chain([&o.goal])
+        })
+        .map(formula_display::render)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn verify(
+    cli: &Cli,
+    config: &Config,
+    e: &mut Value,
+    input: &str,
+    knowledge: Option<&Path>,
+    dsn_input: bool,
+    math_output: bool,
+) -> Result<()> {
+    let (space, knowledge_source) = knowledge_space(knowledge)?;
+    let fixture_set = !dsn_input && input == "usm";
+    let cases = if dsn_input {
+        vec![dsn_request(Path::new(input))?]
+    } else if fixture_set {
         let mut c = fixtures::usm();
         c.extend(fixtures::auxiliary());
         c.into_iter()
@@ -392,7 +860,7 @@ fn verify(cli: &Cli, config: &Config, e: &mut Value, input: &str) -> Result<()> 
     let binary = std::env::current_exe().map_err(|x| Error::new(5, x))?;
     save(
         &out.join("environment.json"),
-        &json!({"cli_version":env!("CARGO_PKG_VERSION"),"binary_sha256":hash_bytes(&fs::read(binary).map_err(|x|Error::new(8,x))?),"rust":probe("rustc",&["--version"],Path::new(ROOT)),"reason":probe("reason",&["--version"],Path::new(ROOT)),"lean":lean::LEAN_VERSION,"mathlib_revision":lean::MATHLIB_REVISION,"configuration":config}),
+        &json!({"cli_version":env!("CARGO_PKG_VERSION"),"binary_sha256":hash_bytes(&fs::read(binary).map_err(|x|Error::new(8,x))?),"rust":probe("rustc",&["--version"],Path::new(ROOT)),"reason":probe("reason",&["--version"],Path::new(ROOT)),"lean":lean::LEAN_VERSION,"mathlib_revision":lean::MATHLIB_REVISION,"configuration":config,"knowledge":knowledge_summary(&space,knowledge_source)}),
     )?;
     let sources = source_manifest()?;
     save(&out.join("source_manifest.json"), &sources)?;
@@ -404,10 +872,10 @@ fn verify(cli: &Cli, config: &Config, e: &mut Value, input: &str) -> Result<()> 
     let outcome = (|| {
         let mut results = vec![];
         let mut failure_code = None;
-        let repeats = if input == "usm" { 3 } else { 1 };
+        let repeats = if fixture_set { 3 } else { 1 };
         for repeat in 0..repeats {
             for (i, r) in cases.iter().enumerate() {
-                let t = lean::translate(&r.obligation, r.recipe, r.refutation)
+                let t = lean::translate(&r.obligation, r.recipe.clone(), r.refutation)
                     .map_err(resource_error)?;
                 let proof = VerificationEvidence::verify(
                     &r.obligation,
@@ -435,7 +903,20 @@ fn verify(cli: &Cli, config: &Config, e: &mut Value, input: &str) -> Result<()> 
             }
         }
         save(&out.join("proof_results.json"), &results)?;
+        // Retrieval plans are recorded beside the kernel results. The Lean source still comes from
+        // the closed recipe; a Knowledge candidate never changes a formal status by itself.
+        let mut plans = vec![];
+        for (r, proof) in cases.iter().zip(results.iter()) {
+            let mut plan = dsn::plan(&r.obligation, &space, 1000).map_err(resource_error)?;
+            plan.apply_evidence(&r.obligation, proof)
+                .map_err(|x| Error::new(7, x))?;
+            plans.push(plan);
+        }
+        save(&out.join("knowledge_plans.json"), &plans)?;
         e["result"] = json!({"proof_results":results,"repetitions":repeats});
+        if math_output {
+            e["result"]["dsn_notation"] = json!(render_obligations(&obligations));
+        }
         // A set retains individual statuses; never invent a model-wide formal verdict.
         if cases.len() == 1 {
             set_obligation(e, &cases[0].obligation);
@@ -597,4 +1078,244 @@ fn source_manifest() -> Result<BTreeMap<String, String>> {
         walk(root, &root.join(name), &mut out)?;
     }
     Ok(out)
+}
+
+fn pipeline_inputs(input: &str) -> Result<Vec<(String, Value)>> {
+    if input == "usm" {
+        let mut c = fixtures::usm();
+        c.extend(fixtures::auxiliary());
+        return Ok(c
+            .into_iter()
+            .map(|(o, recipe, refutation)| {
+                (
+                    o.id.clone(),
+                    json!({"obligation":o,"recipe":recipe,"refutation":refutation}),
+                )
+            })
+            .collect());
+    }
+    let p = Path::new(input);
+    let files: Vec<PathBuf> = if p.is_dir() {
+        let mut fs: Vec<_> = fs::read_dir(p)
+            .map_err(|x| Error::new(8, x))?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|f| f.extension().is_some_and(|x| x == "json"))
+            .collect();
+        fs.sort();
+        fs
+    } else {
+        vec![p.to_path_buf()]
+    };
+    if files.is_empty() {
+        return Err(Error::new(
+            2,
+            "pipeline input directory has no .json requests",
+        ));
+    }
+    let mut out = vec![];
+    for f in files {
+        let v: Value = read(&f)?;
+        let id = v
+            .get("obligation")
+            .unwrap_or(&v)
+            .get("id")
+            .and_then(Value::as_str)
+            .map(String::from)
+            .unwrap_or_else(|| f.file_stem().unwrap_or_default().to_string_lossy().into());
+        out.push((id, v));
+    }
+    Ok(out)
+}
+fn pipeline(
+    cli: &Cli,
+    config: &Config,
+    e: &mut Value,
+    input: &str,
+    knowledge: Option<&Path>,
+    isolation: LeanIsolation,
+) -> Result<()> {
+    use mathlang_verification::pipeline::{self, Attempt, Isolation, Stage2};
+    let (space, knowledge_source) = knowledge_space(knowledge)?;
+    let cases = pipeline_inputs(input)?;
+    let mode = match isolation {
+        LeanIsolation::Skip => None,
+        LeanIsolation::Sealed => Some(Isolation::Sealed),
+        LeanIsolation::LinuxUnsealed => Some(Isolation::LinuxUnsealed),
+        LeanIsolation::Auto => Some(Isolation::detect().ok_or_else(|| {
+            Error::new(5, "no supported Lean isolation (sandbox-exec or Linux unshare); use --lean-isolation skip")
+        })?),
+    };
+    let out = cli.output.clone().unwrap_or_else(|| {
+        config
+            .evidence
+            .directory
+            .join(e["run_id"].as_str().unwrap_or("run"))
+    });
+    new_directory(&out)?;
+    e["evidence"]["reference"] = json!(out);
+    save(&out.join("configuration.json"), config)?;
+    save(
+        &out.join("commands.json"),
+        &std::env::args().collect::<Vec<_>>(),
+    )?;
+    let binary = std::env::current_exe().map_err(|x| Error::new(5, x))?;
+    save(
+        &out.join("environment.json"),
+        &json!({"cli_version":env!("CARGO_PKG_VERSION"),"binary_sha256":hash_bytes(&fs::read(binary).map_err(|x|Error::new(8,x))?),"lean":lean::LEAN_VERSION,"mathlib_revision":lean::MATHLIB_REVISION,"knowledge":knowledge_summary(&space,knowledge_source),"lean_isolation":mode}),
+    )?;
+    save(&out.join("source_manifest.json"), &source_manifest()?)?;
+    // Stage 1: DSN path. Knowledge proof references resolve against the catalogue's pack.
+    let pack = knowledge.and_then(pipeline::KnowledgePack::locate);
+    let stage1: Vec<_> = cases
+        .iter()
+        .map(|(id, raw)| pipeline::stage1_with_pack(id, raw, &space, pack.as_ref(), 1000))
+        .collect();
+    save(&out.join("stage1_results.json"), &stage1)?;
+    let outcome = (|| {
+        // Stage 2: Lean only for DSN-computable cases.
+        let mut stage2 = vec![];
+        let project = Path::new(ROOT).join("verification/lean");
+        let root = pack.as_ref().map(|p| p.root.as_path());
+        for (i, s) in stage1.iter().enumerate() {
+            let skipped = |note: &str| Stage2 {
+                id: s.id.clone(),
+                lean_checked: false,
+                isolation: None,
+                formal_status: FormalStatus::Unknown,
+                build_check: None,
+                evidence_id: None,
+                note: note.into(),
+                attempts: vec![],
+                proved_by_knowledge: None,
+            };
+            let (Some(t), Some(o)) = (&s.translation, &s.obligation) else {
+                stage2.push(skipped("not DSN-computable; Lean not run"));
+                continue;
+            };
+            let Some(mode) = mode else {
+                stage2.push(skipped("Lean stage skipped by --lean-isolation skip"));
+                continue;
+            };
+            let base = format!(
+                "lean/{i}-{}",
+                s.id.replace(
+                    |c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_',
+                    "_"
+                )
+            );
+            // One Lean run; returns (outcome, evidence_id).
+            let attempt = |t: &lean::Translation,
+                           work: &Path|
+             -> Result<(FormalStatus, Option<String>)> {
+                match mode {
+                    Isolation::Sealed => {
+                        let proof =
+                            VerificationEvidence::verify_with_knowledge(o, t, &project, work, root)
+                                .map_err(|x| Error::new(5, x))?;
+                        proof
+                            .persist(
+                                &out.join("registry"),
+                                o,
+                                Some(&t.source),
+                                Some(include_bytes!("../../verification/lean/Foundation.lean")),
+                            )
+                            .map_err(|x| Error::new(8, x))?;
+                        Ok((proof.result(), Some(proof.evidence_id().into())))
+                    }
+                    Isolation::LinuxUnsealed => {
+                        let check = lean::build_check(t, &project, work, root)
+                            .map_err(|x| Error::new(5, x))?;
+                        Ok((check.kernel_outcome, None))
+                    }
+                }
+            };
+            let mut attempts = vec![];
+            let work = out.join(&base);
+            let (first, first_id) = attempt(t, &work)?;
+            attempts.push(Attempt {
+                recipe: t.recipe.clone(),
+                lean_module_hash: t.record.lean_module_hash.clone(),
+                outcome: first,
+                evidence_id: first_id.clone(),
+                work: base.clone(),
+            });
+            let (mut best, mut best_id, mut proved_by) = (first, first_id, None);
+            // Knowledge proofs are tried only when the requested recipe did not settle the goal.
+            if !matches!(first, FormalStatus::Proved | FormalStatus::Refuted) && !s.refutation {
+                for (k, kp) in s.knowledge_proofs.iter().enumerate() {
+                    let kt = lean::translate(o, lean::Recipe::Knowledge(kp.clone()), false)
+                        .map_err(resource_error)?;
+                    let kbase = format!("{base}-knowledge-{k}");
+                    let (status, id) = attempt(&kt, &out.join(&kbase))?;
+                    attempts.push(Attempt {
+                        recipe: kt.recipe.clone(),
+                        lean_module_hash: kt.record.lean_module_hash.clone(),
+                        outcome: status,
+                        evidence_id: id.clone(),
+                        work: kbase,
+                    });
+                    if status == FormalStatus::Proved {
+                        (best, best_id, proved_by) = (status, id, Some(kp.knowledge_id.clone()));
+                        break;
+                    }
+                }
+            }
+            stage2.push(match mode {
+                Isolation::Sealed => Stage2 {
+                    id: s.id.clone(),
+                    lean_checked: true,
+                    isolation: Some(mode),
+                    formal_status: best,
+                    build_check: None,
+                    evidence_id: best_id,
+                    note: "sealed VerificationEvidence".into(),
+                    attempts,
+                    proved_by_knowledge: proved_by,
+                },
+                Isolation::LinuxUnsealed => Stage2 {
+                    id: s.id.clone(),
+                    lean_checked: true,
+                    isolation: Some(mode),
+                    formal_status: FormalStatus::Unknown,
+                    build_check: Some(best),
+                    evidence_id: None,
+                    note: "unsealed Linux build check; not Evidence, formal_status stays UNKNOWN"
+                        .into(),
+                    attempts,
+                    proved_by_knowledge: proved_by,
+                },
+            });
+        }
+        save(&out.join("stage2_results.json"), &stage2)?;
+        let count = |f: &dyn Fn(&Stage2) -> bool| stage2.iter().filter(|s| f(s)).count();
+        let mut outcomes = BTreeMap::<String, usize>::new();
+        for s in &stage2 {
+            if let Some(b) = s.build_check.or(s.lean_checked.then_some(s.formal_status)) {
+                *outcomes
+                    .entry(json!(b).as_str().unwrap_or_default().to_string())
+                    .or_default() += 1;
+            }
+        }
+        let summary = json!({"cases":stage1.len(),"dsn_computable":stage1.iter().filter(|s|s.dsn_computable).count(),
+            "blocked":stage1.iter().filter_map(|s|s.blocked_at.map(|b|json!({"id":s.id,"blocked_at":b,"error":s.steps.last().and_then(|x|x.error.clone())}))).collect::<Vec<_>>(),
+            "lean_checked":count(&|s|s.lean_checked),"lean_isolation":mode,"sealed":mode==Some(Isolation::Sealed),
+            "lean_outcomes":outcomes,"proved_by_knowledge":stage2.iter().filter(|s|s.proved_by_knowledge.is_some()).count(),"knowledge_pack":pack,
+            "note":"Stage 2 runs only for DSN-computable cases. Unsealed build checks never set formal_status; only sealed Evidence does."});
+        save(&out.join("summary.json"), &summary)?;
+        e["result"] = json!({"summary":summary,"stage1":stage1,"stage2":stage2});
+        if stage1.len() == 1 && mode == Some(Isolation::Sealed) {
+            if let Some(o) = &stage1[0].obligation {
+                set_obligation(e, o);
+            }
+            e["formal_status"] = json!(stage2[0].formal_status);
+        }
+        Ok(())
+    })();
+    if let Err(ref error) = outcome {
+        save(&out.join("failure.json"), error)?;
+    }
+    let manifest =
+        mathlang_verification::evidence::artifact_manifest(&out).map_err(|x| Error::new(8, x))?;
+    save(&out.join("artifact_manifest.json"), &manifest)?;
+    outcome
 }
