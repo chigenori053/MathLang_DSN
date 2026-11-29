@@ -13,8 +13,12 @@ pub(crate) fn obligation(source: &str) -> Result<ProofObligation> {
         return Err(Error::new(6, "DSN proposition exceeds 8192 bytes"));
     }
     let goal = proposition(source, &Scope::new(), 0)?;
+    Ok(from_goal(goal))
+}
+
+pub(crate) fn from_goal(goal: Expr) -> ProofObligation {
     let id = format!("dsn-{}", mathlang_verification::hash(&goal));
-    Ok(ProofObligation {
+    ProofObligation {
         id,
         model_id: "DSN-Notation".into(),
         model_revision: 1,
@@ -27,7 +31,7 @@ pub(crate) fn obligation(source: &str) -> Result<ProofObligation> {
         verification_method: "Lean".into(),
         proof_status: FormalStatus::Unknown,
         evidence_refs: vec![],
-    })
+    }
 }
 
 fn syntax(message: impl ToString) -> Error {
@@ -45,7 +49,7 @@ fn has_token(source: &str, token: &str) -> bool {
     })
 }
 
-fn split_top<'a, 'b>(
+pub(super) fn split_top<'a, 'b>(
     source: &'a str,
     tokens: &[&'b str],
 ) -> Result<Option<(&'a str, &'b str, &'a str)>> {
@@ -72,7 +76,7 @@ fn split_top<'a, 'b>(
     }
 }
 
-fn enclosed(source: &str) -> Result<Option<(&str, &str)>> {
+pub(super) fn enclosed(source: &str) -> Result<Option<(&str, &str)>> {
     let (open, close) = match source.chars().next() {
         Some('(') => ('(', ")"),
         Some('{') => ('{', "}"),
@@ -136,14 +140,7 @@ fn proposition(source: &str, scope: &Scope, depth: usize) -> Result<Expr> {
             if !identifier(name) || scope.contains_key(name) {
                 return Err(semantic("invalid or shadowed quantifier binder"));
             }
-            let domain = match domain.trim() {
-                r"\mathbb{N}" => Type::Nat,
-                r"\mathbb{Z}" => Type::Int,
-                r"\mathbb{Q}" => Type::Rational,
-                r"\mathbb{R}" => Type::Real,
-                r"\mathbb{C}" => Type::Complex,
-                _ => return Err(semantic("unsupported quantifier domain")),
-            };
+            let domain = crate::matrix_input::domain(domain, scope)?;
             let mut inner = scope.clone();
             inner.insert(name.into(), domain.clone());
             let goal = Box::new(proposition(body, &inner, depth + 1)?);
@@ -175,6 +172,22 @@ fn proposition(source: &str, scope: &Scope, depth: usize) -> Result<Expr> {
             &source[r"\neg".len()..],
         )?)));
     }
+    if has_token(source, r"\int") || source.starts_with(r"\frac{d}") {
+        let expr = calculus(source, None)?;
+        return if matches!(expr, Expr::Equality(..) | Expr::DerivativeClaim(..)) {
+            Ok(expr)
+        } else {
+            Err(syntax("expected an equality after the interval integral"))
+        };
+    }
+    if has_token(source, r"\sum") {
+        let expr = finite_sum(source, scope)?;
+        return if matches!(expr, Expr::Equality(..)) {
+            Ok(expr)
+        } else {
+            Err(syntax("expected an equality after finite sum"))
+        };
+    }
     let (a, op, b) = split_top(
         source,
         &[
@@ -182,13 +195,28 @@ fn proposition(source: &str, scope: &Scope, depth: usize) -> Result<Expr> {
         ],
     )?
     .ok_or_else(|| syntax("expected a comparison in proposition"))?;
-    let left = parse_dsn_expression(a).map_err(syntax)?;
-    let right = parse_dsn_expression(b).map_err(syntax)?;
-    let mut domain = None;
-    let rational = infer(&left, scope, &mut domain)? | infer(&right, scope, &mut domain)?;
-    let domain = domain.unwrap_or(if rational { Type::Rational } else { Type::Int });
-    let left = Box::new(lower(&left, &domain));
-    let right = Box::new(lower(&right, &domain));
+    let names: Vec<_> = scope.keys().map(String::as_str).collect();
+    use mathlang_mirp::algebra::scientific;
+    let (left, right) = if crate::matrix_input::uses_matrix_notation(source, scope) {
+        matrix_comparison(a, b, scope)?
+    } else if scientific::uses_scientific_in_variables(source, &names) {
+        let parse = |input| {
+            scientific::parse_with_variables(input, &names)
+                .map(|expr| mathlang_verification::ir::from_scientific(&expr))
+                .map_err(syntax)
+        };
+        (parse(a)?, parse(b)?)
+    } else if source.contains(r"\sqrt") {
+        return crate::notation::parse_exact(source).map(|input| input.math_ir());
+    } else {
+        let left = parse_dsn_expression(a).map_err(syntax)?;
+        let right = parse_dsn_expression(b).map_err(syntax)?;
+        let mut domain = None;
+        let rational = infer(&left, scope, &mut domain)? | infer(&right, scope, &mut domain)?;
+        let domain = domain.unwrap_or(if rational { Type::Rational } else { Type::Int });
+        (lower(&left, &domain)?, lower(&right, &domain)?)
+    };
+    let (left, right) = (Box::new(left), Box::new(right));
     Ok(match op {
         "=" => Expr::Equality(left, right),
         r"\ne" | r"\neq" | "!=" => Expr::LogicalNot(Box::new(Expr::Equality(left, right))),
@@ -197,6 +225,51 @@ fn proposition(source: &str, scope: &Scope, depth: usize) -> Result<Expr> {
         "<" => Expr::LogicalNot(Box::new(Expr::Inequality(right, left))),
         _ => Expr::LogicalNot(Box::new(Expr::Inequality(left, right))),
     })
+}
+
+fn matrix_comparison(left: &str, right: &str, scope: &Scope) -> Result<(Expr, Expr)> {
+    use crate::matrix_input;
+    let context = Context {
+        variables: scope.clone(),
+        ..Context::default()
+    };
+    let is_structured = |source: &str| matrix_input::uses_matrix_notation(source, scope);
+    let scalar = |source: &str, ty: &Type| {
+        if scope.contains_key(source.trim()) {
+            Ok(Expr::var(source.trim()))
+        } else if ty == &Type::Complex {
+            let source = source.trim();
+            let value =
+                matrix_input::complex(source.strip_suffix(r"_{\mathbb{C}}").unwrap_or(source))?;
+            let natural = |n| mathlang_mirp::exact::ExactRational::new(n, 1);
+            let constant = if value.imaginary == natural(0) && value.real == natural(0) {
+                Constant::Zero(Type::Complex)
+            } else if value.imaginary == natural(0) && value.real == natural(1) {
+                Constant::One(Type::Complex)
+            } else {
+                Constant::ComplexLiteral(value)
+            };
+            Ok(Expr::Constant(constant))
+        } else if ty.scalar() {
+            lower(&parse_dsn_expression(source).map_err(syntax)?, ty)
+        } else {
+            Err(semantic("expected a vector or matrix of matching type"))
+        }
+    };
+    match (is_structured(left), is_structured(right)) {
+        (true, true) => Ok((matrix_input::term(left)?, matrix_input::term(right)?)),
+        (true, false) => {
+            let left = matrix_input::term(left)?;
+            let ty = context.infer(&left).map_err(semantic)?;
+            Ok((left, scalar(right, &ty)?))
+        }
+        (false, true) => {
+            let right = matrix_input::term(right)?;
+            let ty = context.infer(&right).map_err(semantic)?;
+            Ok((scalar(left, &ty)?, right))
+        }
+        _ => Err(syntax("expected a vector or matrix expression")),
+    }
 }
 
 fn infer(expr: &Algebra, scope: &Scope, domain: &mut Option<Type>) -> Result<bool> {
@@ -227,32 +300,201 @@ fn infer(expr: &Algebra, scope: &Scope, domain: &mut Option<Type>) -> Result<boo
     }
 }
 
-fn lower(expr: &Algebra, ty: &Type) -> Expr {
-    use Algebra::*;
-    let binary = |a: &Algebra, b: &Algebra, op: fn(Box<Expr>, Box<Expr>) -> Expr| {
-        op(Box::new(lower(a, ty)), Box::new(lower(b, ty)))
+pub(crate) fn calculus(
+    source: &str,
+    computed_derivative: Option<mathlang_mirp::algebra::scientific::Expr>,
+) -> Result<Expr> {
+    use mathlang_mirp::algebra::CalculusInput;
+    use mathlang_verification::ir::from_scientific;
+    let diagnostic = |message: String| {
+        if message.starts_with("INPUT_SYNTAX:") {
+            syntax(message)
+        } else {
+            semantic(message)
+        }
     };
+    let input = CalculusInput::parse(source).map_err(diagnostic)?;
+    let expression = input.expression().map_err(diagnostic)?;
+    let expected = input.expected_expression().map_err(diagnostic)?;
+    if input.is_derivative() {
+        let derivative = expected
+            .or(computed_derivative)
+            .ok_or_else(|| syntax("expected an equality after the derivative"))?;
+        return Ok(Expr::DerivativeClaim(
+            input.variable,
+            Box::new(from_scientific(&expression)),
+            Box::new(from_scientific(&derivative)),
+        ));
+    }
+    let [lower, upper] = input
+        .endpoints()
+        .map_err(diagnostic)?
+        .ok_or_else(|| syntax("two endpoints are required for the interval integral"))?;
+    let integral = Expr::IntervalIntegral(
+        input.variable,
+        Box::new(from_scientific(&lower)),
+        Box::new(from_scientific(&upper)),
+        Box::new(from_scientific(&expression)),
+    );
+    Ok(match expected {
+        Some(value) => Expr::eq(integral, from_scientific(&value)),
+        None => integral,
+    })
+}
+
+pub(crate) fn antiderivative(
+    source: &str,
+    answer: &mathlang_mirp::algebra::AlgebraAnswer,
+) -> Result<ProofObligation> {
+    use mathlang_mirp::algebra::{polynomial_antiderivative_value, AlgebraAnswer, CalculusInput};
+    use mathlang_verification::ir::from_scientific;
+    let goal = match answer {
+        AlgebraAnswer::ScientificIntegral { result } if result.definite.is_none() => {
+            Expr::DerivativeClaim(
+                result.variable.clone(),
+                Box::new(from_scientific(&result.primitive)),
+                Box::new(from_scientific(&result.integrand)),
+            )
+        }
+        AlgebraAnswer::Antiderivative { variable, .. } => {
+            let input = CalculusInput::parse(source).map_err(semantic)?;
+            let integrand = input.expression().map_err(semantic)?;
+            let primitive = polynomial_antiderivative_value(answer)
+                .map_err(semantic)?
+                .ok_or_else(|| semantic("missing polynomial antiderivative"))?;
+            Expr::DerivativeClaim(
+                variable.clone(),
+                Box::new(from_scientific(&primitive)),
+                Box::new(from_scientific(&integrand)),
+            )
+        }
+        _ => return Err(semantic("expected a calculated antiderivative")),
+    };
+    let obligation = from_goal(goal);
+    obligation.validate().map_err(semantic)?;
+    Ok(obligation)
+}
+
+pub(crate) fn finite_sum(source: &str, scope: &Scope) -> Result<Expr> {
+    use mathlang_mirp::algebra::FiniteSumInput;
+    use mathlang_mirp::exact::ExactRational;
+    let input = FiniteSumInput::parse(source).map_err(|error| {
+        if error.starts_with("INPUT_SYNTAX:") {
+            syntax(error)
+        } else {
+            semantic(error)
+        }
+    })?;
+    if scope.contains_key(&input.variable) {
+        return Err(semantic("invalid/shadowed finite-sum index"));
+    }
+    let rational = |value: ExactRational| {
+        let n = value.numerator.parse().map_err(semantic)?;
+        let d = value.denominator.parse().map_err(semantic)?;
+        Ok(Expr::Constant(Constant::Rational(n, d)))
+    };
+    let variable = |name: &str, scope: &Scope, target: &Type| {
+        if let Some(value) = input.binding(name) {
+            return if target == &Type::Int {
+                let n = value.numerator.parse().map_err(semantic)?;
+                if value.denominator != "1" {
+                    return Err(semantic("sum bounds require integer bindings"));
+                }
+                Ok(numeral(n, target))
+            } else {
+                rational(value)
+            };
+        }
+        let ty = scope
+            .get(name)
+            .ok_or_else(|| semantic(format!("unbound variable {name}")))?;
+        match (ty, target) {
+            (Type::Int, Type::Rational) => Ok(Expr::IntToRational(Box::new(Expr::var(name)))),
+            (ty, target) if ty == target => Ok(Expr::var(name)),
+            _ => Err(semantic(format!(
+                "finite-sum variable {name} has an incompatible type"
+            ))),
+        }
+    };
+    let bound = |bound: &Algebra| match input.closed_bound(bound).map_err(semantic)? {
+        Some(value) => Ok(numeral(value, &Type::Int)),
+        None => lower_mapped(
+            bound,
+            &Type::Int,
+            &|name| variable(name, scope, &Type::Int),
+            &|_| Ok(None),
+        ),
+    };
+    let lower_bound = bound(&input.lower)?;
+    let upper_bound = bound(&input.upper)?;
+    let mut body_scope = scope.clone();
+    body_scope.insert(input.variable.clone(), Type::Int);
+    let lower_rational = |expr, scope: &Scope| {
+        lower_mapped(
+            expr,
+            &Type::Rational,
+            &|name| variable(name, scope, &Type::Rational),
+            &|denominator| {
+                input
+                    .closed_rational(denominator)
+                    .map_err(semantic)?
+                    .map(rational)
+                    .transpose()
+            },
+        )
+    };
+    let sum = Expr::FiniteSum(
+        input.variable.clone(),
+        Box::new(lower_bound),
+        Box::new(upper_bound),
+        Box::new(lower_rational(&input.body, &body_scope)?),
+    );
+    match input.expected.as_ref() {
+        Some(rhs) => Ok(Expr::eq(sum, lower_rational(rhs, scope)?)),
+        None => Ok(sum),
+    }
+}
+
+fn lower(expr: &Algebra, ty: &Type) -> Result<Expr> {
+    lower_mapped(expr, ty, &|name| Ok(Expr::var(name)), &|_| Ok(None))
+}
+
+fn lower_mapped(
+    expr: &Algebra,
+    ty: &Type,
+    variable: &impl Fn(&str) -> Result<Expr>,
+    divisor: &impl Fn(&Algebra) -> Result<Option<Expr>>,
+) -> Result<Expr> {
+    use Algebra::*;
+    let child = |item| lower_mapped(item, ty, variable, divisor).map(Box::new);
+    let binary = |a, b, op: fn(Box<Expr>, Box<Expr>) -> Expr| Ok(op(child(a)?, child(b)?));
     match expr {
-        Constant(n) => numeral(*n, ty),
-        Variable => Expr::var("x"),
-        NamedVariable(name) => Expr::var(name),
+        Constant(n) => Ok(numeral(*n, ty)),
+        Variable => variable("x"),
+        NamedVariable(name) => variable(name),
         Add(a, b) => binary(a, b, Expr::Add),
         Subtract(a, b) => {
             if let (Constant(0), Constant(n)) = (&**a, &**b) {
                 if let Some(n) = n.checked_neg() {
-                    return numeral(n, ty);
+                    return Ok(numeral(n, ty));
                 }
             }
             binary(a, b, Expr::Subtract)
         }
         Multiply(a, b) => binary(a, b, Expr::Multiply),
-        Divide(a, b) => binary(a, b, Expr::Divide),
+        Divide(a, b) => {
+            let b = match divisor(b)? {
+                Some(value) => Box::new(value),
+                None => child(b)?,
+            };
+            Ok(Expr::Divide(child(a)?, b))
+        }
         Square(a) | Power(a, _) => {
             let n = if let Power(_, n) = expr { *n } else { 2 };
-            Expr::Power(
-                Box::new(lower(a, ty)),
+            Ok(Expr::Power(
+                child(a)?,
                 Box::new(Expr::Constant(self::Constant::Natural(n.into()))),
-            )
+            ))
         }
     }
 }

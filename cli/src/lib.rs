@@ -12,6 +12,7 @@ pub mod export;
 mod formula_display;
 mod formula_input;
 pub mod graph;
+mod matrix_input;
 mod notation;
 pub mod process;
 pub mod web;
@@ -118,6 +119,9 @@ pub enum Command {
     /// Compute DSN polynomials, function values, linear systems, sums, and calculus.
     Algebra {
         expression: String,
+        /// Include type-checked IR for supported expressions, sums, derivatives and integrals.
+        #[arg(long)]
+        emit_ir: bool,
     },
     /// Compute from a JSON request or normalize an exact expression in DSN notation.
     Compute {
@@ -128,6 +132,9 @@ pub enum Command {
         /// Render the verified result of a JSON request in DSN notation.
         #[arg(long)]
         dsn_output: bool,
+        /// Include type-checked IR for supported DSN expressions or a calculated density matrix.
+        #[arg(long)]
+        emit_ir: bool,
     },
     /// Verification-only binary64 density arithmetic; no inference or formal proof.
     Numerical {

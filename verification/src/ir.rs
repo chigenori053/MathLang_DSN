@@ -1,3 +1,6 @@
+use mathlang_mirp::algebra::scientific::{self, Expr as Scientific};
+use mathlang_mirp::exact::{ExactExpression, ExactOrdering, ExactRational, RadicalTerm};
+use mathlang_mirp::quantum::{ComplexMatrix, ExactComplex, MAX_DIMENSION};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -33,6 +36,12 @@ pub enum Constant {
     Natural(u64),
     Integer(i64),
     Rational(i64, u64),
+    RealInteger(String),
+    ComplexLiteral(ExactComplex),
+    VectorLiteral(Vec<ExactComplex>),
+    MatrixLiteral(ComplexMatrix),
+    Pi,
+    Euler,
     Zero(MathType),
     One(MathType),
     Identity(MathType),
@@ -47,6 +56,18 @@ pub enum MathExpr {
     Multiply(Box<Self>, Box<Self>),
     Divide(Box<Self>, Box<Self>),
     Power(Box<Self>, Box<Self>),
+    IntToRational(Box<Self>),
+    FiniteSum(String, Box<Self>, Box<Self>, Box<Self>),
+    DerivativeClaim(String, Box<Self>, Box<Self>),
+    IntervalIntegral(String, Box<Self>, Box<Self>, Box<Self>),
+    Sqrt(Box<Self>),
+    RealPower(Box<Self>, Box<Self>),
+    Sin(Box<Self>),
+    Cos(Box<Self>),
+    Tan(Box<Self>),
+    Exp(Box<Self>),
+    Ln(Box<Self>),
+    Log10(Box<Self>),
     Conjugate(Box<Self>),
     Norm(Box<Self>),
     InnerProduct(Box<Self>, Box<Self>),
@@ -92,6 +113,169 @@ impl MathExpr {
         Self::Apply(Box::new(f), Box::new(x))
     }
 }
+/// Preserve the expression parsed by the scientific calculator before evaluation.
+pub fn from_scientific(expr: &Scientific) -> MathExpr {
+    use Constant as C;
+    use MathExpr as E;
+    let child = |a| Box::new(from_scientific(a));
+    let zero = || E::Constant(C::Zero(MathType::Real));
+    match expr {
+        Scientific::Integer(0) => zero(),
+        Scientific::Integer(1) => E::Constant(C::One(MathType::Real)),
+        Scientific::Integer(n) => E::Constant(C::RealInteger(n.to_string())),
+        Scientific::Variable(name) => E::var(name),
+        Scientific::Pi => E::Constant(C::Pi),
+        Scientific::E => E::Constant(C::Euler),
+        Scientific::Neg(a) => E::Subtract(Box::new(zero()), child(a)),
+        Scientific::Add(a, b) => E::Add(child(a), child(b)),
+        Scientific::Sub(a, b) => E::Subtract(child(a), child(b)),
+        Scientific::Mul(a, b) => E::Multiply(child(a), child(b)),
+        Scientific::Div(a, b) => E::Divide(child(a), child(b)),
+        Scientific::Pow(a, b) => match b.as_ref() {
+            Scientific::Integer(n) if *n >= 0 => {
+                E::Power(child(a), Box::new(E::Constant(C::Natural(*n as u64))))
+            }
+            _ => E::RealPower(child(a), child(b)),
+        },
+        Scientific::Sqrt(a) => E::Sqrt(child(a)),
+        Scientific::Sin(a) => E::Sin(child(a)),
+        Scientific::Cos(a) => E::Cos(child(a)),
+        Scientific::Tan(a) => E::Tan(child(a)),
+        Scientific::Exp(a) => E::Exp(child(a)),
+        Scientific::Ln(a) => E::Ln(child(a)),
+        Scientific::Log(a) => E::Log10(child(a)),
+    }
+}
+
+fn as_scientific(expr: &MathExpr) -> Option<Scientific> {
+    use crate::ir::Constant as C;
+    use MathExpr::*;
+    let child = |a| as_scientific(a).map(Box::new);
+    Some(match expr {
+        Constant(C::RealInteger(n)) => Scientific::Integer(n.parse().ok()?),
+        Constant(C::Natural(n)) => Scientific::Integer((*n).try_into().ok()?),
+        Constant(C::Zero(MathType::Real)) => Scientific::Integer(0),
+        Constant(C::One(MathType::Real)) => Scientific::Integer(1),
+        Constant(C::Pi) => Scientific::Pi,
+        Constant(C::Euler) => Scientific::E,
+        Variable(name) => Scientific::Variable(name.clone()),
+        Add(a, b) => Scientific::Add(child(a)?, child(b)?),
+        Subtract(a, b) if **a == Constant(C::Zero(MathType::Real)) => Scientific::Neg(child(b)?),
+        Subtract(a, b) => Scientific::Sub(child(a)?, child(b)?),
+        Multiply(a, b) => Scientific::Mul(child(a)?, child(b)?),
+        Divide(a, b) => Scientific::Div(child(a)?, child(b)?),
+        Power(a, b) | RealPower(a, b) => Scientific::Pow(child(a)?, child(b)?),
+        Sqrt(a) => Scientific::Sqrt(child(a)?),
+        Sin(a) => Scientific::Sin(child(a)?),
+        Cos(a) => Scientific::Cos(child(a)?),
+        Tan(a) => Scientific::Tan(child(a)?),
+        Exp(a) => Scientific::Exp(child(a)?),
+        Ln(a) => Scientific::Ln(child(a)?),
+        Log10(a) => Scientific::Log(child(a)?),
+        _ => return None,
+    })
+}
+
+fn real_sign(expr: &MathExpr) -> Option<ExactOrdering> {
+    use MathExpr::*;
+    if matches!(expr, Exp(_)) {
+        return Some(ExactOrdering::Greater);
+    }
+    if let Some(ordering) =
+        as_scientific(expr).and_then(|value| scientific::exact_sign(&value).ok().flatten())
+    {
+        return Some(ordering);
+    }
+    exact_radical(expr)
+        .and_then(|value| value.compare_values(&ExactExpression { terms: vec![] }))
+        .ok()
+        .map(|comparison| comparison.ordering)
+}
+
+fn check_complex_literal(value: &ExactComplex) -> Result<(), String> {
+    for entry in [&value.real, &value.imaginary] {
+        if entry.normalized()? != *entry {
+            return Err("complex literal requires canonical rational components".into());
+        }
+    }
+    Ok(())
+}
+
+fn real_integer(n: &str) -> bool {
+    let digits = n.strip_prefix('-').unwrap_or(n);
+    !digits.is_empty() && digits.len() <= 80 && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Compile the closed real fragment to the existing exact calculation request format.
+pub fn exact_radical(expr: &MathExpr) -> Result<ExactExpression, String> {
+    use MathExpr::*;
+    let term = |numerator, radicand| ExactExpression {
+        terms: vec![RadicalTerm {
+            coefficient: ExactRational {
+                numerator,
+                denominator: "1".into(),
+            },
+            radicand,
+        }],
+    };
+    Ok(match expr {
+        Constant(crate::ir::Constant::RealInteger(n)) if real_integer(n) => term(n.clone(), 1),
+        Constant(crate::ir::Constant::RealInteger(_)) => {
+            return Err("decimal integer is out of range".into())
+        }
+        Constant(crate::ir::Constant::Zero(MathType::Real)) => ExactExpression { terms: vec![] },
+        Constant(crate::ir::Constant::One(MathType::Real)) => term("1".into(), 1),
+        Sqrt(a) => {
+            let Constant(crate::ir::Constant::RealInteger(n)) = &**a else {
+                return Err("exact calculation requires an integer radicand".into());
+            };
+            let n = n
+                .parse::<i64>()
+                .ok()
+                .filter(|n| (0..=200_000_000).contains(n))
+                .ok_or("real radicand must be in 0..=200000000")?;
+            term("1".into(), n)
+        }
+        Add(a, b) | Subtract(a, b) => {
+            let mut left = exact_radical(a)?;
+            let mut right = exact_radical(b)?;
+            if matches!(expr, Subtract(..)) {
+                for term in &mut right.terms {
+                    let n = &mut term.coefficient.numerator;
+                    if n.starts_with('-') {
+                        n.remove(0);
+                    } else {
+                        n.insert(0, '-');
+                    }
+                }
+            }
+            left.terms.extend(right.terms);
+            if left.terms.len() > 32 {
+                return Err("at most 32 radical terms per expression".into());
+            }
+            left
+        }
+        Multiply(a, b) => exact_radical(a)?.multiply_terms(&exact_radical(b)?)?,
+        Divide(a, b) => {
+            let mut value = exact_radical(a)?;
+            value.divide_by_constant(&exact_radical(b)?)?;
+            value
+        }
+        Power(a, b) => {
+            let Constant(crate::ir::Constant::Natural(n @ 0..=5)) = &**b else {
+                return Err("exact calculation requires an exponent from 0 to 5".into());
+            };
+            let base = exact_radical(a)?;
+            let mut value = term("1".into(), 1);
+            for _ in 0..*n {
+                value = value.multiply_terms(&base)?;
+            }
+            value
+        }
+        _ => return Err("expression is outside the closed exact real fragment".into()),
+    })
+}
+
 pub fn identifier(s: &str) -> bool {
     // Prefixing emitted identifiers also avoids Lean keywords and command injection.
     !s.is_empty()
@@ -194,6 +378,71 @@ impl Context {
             diagnostics: result.err().into_iter().collect(),
         }
     }
+    fn positive_real(&self, expr: &MathExpr) -> bool {
+        match real_sign(expr) {
+            Some(ordering) => ordering == ExactOrdering::Greater,
+            None => {
+                let zero = MathExpr::Constant(Constant::Zero(MathType::Real));
+                self.assumptions
+                    .contains(&MathExpr::LogicalNot(Box::new(MathExpr::Inequality(
+                        Box::new(expr.clone()),
+                        Box::new(zero),
+                    ))))
+            }
+        }
+    }
+
+    fn calculus_scope(&self, variable: &str) -> Result<Self, String> {
+        if !identifier(variable) || self.variables.contains_key(variable) {
+            return Err("invalid/shadowed calculus variable".into());
+        }
+        let mut inner = self.clone();
+        inner.variables.insert(variable.to_owned(), MathType::Real);
+        Ok(inner)
+    }
+
+    // Domain facts are local to the integrand. They do not become premises of the Lean theorem.
+    fn check_integral_domain(
+        &mut self,
+        expr: &MathExpr,
+        variable: &str,
+        bounds: [&MathExpr; 2],
+    ) -> Result<(), String> {
+        use MathExpr::*;
+        match expr {
+            Add(a, b)
+            | Subtract(a, b)
+            | Multiply(a, b)
+            | Divide(a, b)
+            | Power(a, b)
+            | RealPower(a, b) => {
+                self.check_integral_domain(a, variable, bounds)?;
+                self.check_integral_domain(b, variable, bounds)?;
+            }
+            Sqrt(a) | Sin(a) | Cos(a) | Tan(a) | Exp(a) | Ln(a) | Log10(a) | Norm(a) => {
+                self.check_integral_domain(a, variable, bounds)?;
+                if matches!(expr, Tan(_) | Ln(_) | Log10(_)) && self.infer(expr).is_err() {
+                    let [lower, upper] = bounds.map(as_scientific);
+                    let (Some(function), Some(lower), Some(upper)) =
+                        (as_scientific(expr), lower, upper)
+                    else {
+                        return Err("cannot establish the function domain throughout the integration interval".into());
+                    };
+                    scientific::validate_interval_function(&function, variable, [&lower, &upper])?;
+                    let zero = Box::new(Constant(crate::ir::Constant::Zero(MathType::Real)));
+                    let constraint = if matches!(expr, Tan(_)) {
+                        Equality(Box::new(Cos(a.clone())), zero)
+                    } else {
+                        Inequality(a.clone(), zero)
+                    };
+                    self.assumptions.push(LogicalNot(Box::new(constraint)));
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     pub fn infer(&self, e: &MathExpr) -> Result<MathType, String> {
         use MathExpr::*;
         use MathType as T;
@@ -227,6 +476,38 @@ impl Context {
                     C::Integer(_) => T::Int,
                     C::Rational(_, 0) => return Err("zero rational denominator".into()),
                     C::Rational(_, _) => T::Rational,
+                    C::RealInteger(n) if real_integer(n) => T::Real,
+                    C::ComplexLiteral(value) => {
+                        check_complex_literal(value)?;
+                        T::Complex
+                    }
+                    C::VectorLiteral(values) => {
+                        if !(1..=MAX_DIMENSION).contains(&values.len()) {
+                            return Err("vector literal dimension is out of range".into());
+                        }
+                        for value in values {
+                            check_complex_literal(value)?;
+                        }
+                        T::Vector(Box::new(T::Complex), Dimension::Fixed(values.len() as u32))
+                    }
+                    C::MatrixLiteral(rows) => {
+                        let columns = rows.first().map_or(0, Vec::len);
+                        if !(1..=MAX_DIMENSION).contains(&rows.len())
+                            || !(1..=MAX_DIMENSION).contains(&columns)
+                            || rows.iter().any(|row| row.len() != columns)
+                        {
+                            return Err("matrix literal requires a rectangular shape within the dimension limit".into());
+                        }
+                        for value in rows.iter().flatten() {
+                            check_complex_literal(value)?;
+                        }
+                        T::Matrix(
+                            Box::new(T::Complex),
+                            Dimension::Fixed(rows.len() as u32),
+                            Dimension::Fixed(columns as u32),
+                        )
+                    }
+                    C::Pi | C::Euler => T::Real,
                     C::Zero(t) | C::One(t)
                         if t.scalar()
                             || matches!(
@@ -289,7 +570,9 @@ impl Context {
                 let zero = Constant(crate::ir::Constant::Zero(t.clone()));
                 let needed = LogicalNot(Box::new(Equality(b.clone(), Box::new(zero))));
                 let literal = matches!(&**b,Constant(crate::ir::Constant::Rational(n,d)) if *n!=0 && *d!=0)
-                    || matches!(&**b, Constant(crate::ir::Constant::One(_)));
+                    || matches!(&**b, Constant(crate::ir::Constant::One(_)))
+                    || (t == T::Real
+                        && real_sign(b).is_some_and(|sign| sign != ExactOrdering::Equal));
                 if !literal && !self.assumptions.contains(&needed) {
                     return Err("missing nonzero divisor premise".into());
                 }
@@ -302,6 +585,91 @@ impl Context {
                 } else {
                     Err("power type".into())
                 }
+            }
+            IntToRational(a) => {
+                if self.infer(a)? != T::Int {
+                    return Err("rational coercion requires an integer".into());
+                }
+                Ok(T::Rational)
+            }
+            FiniteSum(index, lower, upper, body) => {
+                if pair(lower, upper)? != (T::Int, T::Int) {
+                    return Err("finite sum requires integer bounds".into());
+                }
+                if !identifier(index) || self.variables.contains_key(index) {
+                    return Err("invalid/shadowed finite-sum index".into());
+                }
+                let mut inner = self.clone();
+                inner.variables.insert(index.clone(), T::Int);
+                if inner.infer(body)? != T::Rational {
+                    return Err("finite summand requires a rational value".into());
+                }
+                Ok(T::Rational)
+            }
+            DerivativeClaim(variable, function, derivative) => {
+                let inner = self.calculus_scope(variable)?;
+                if inner.infer(function)? != T::Real || inner.infer(derivative)? != T::Real {
+                    return Err("derivative requires real-valued expressions".into());
+                }
+                Ok(T::Proposition)
+            }
+            IntervalIntegral(variable, lower, upper, body) => {
+                if pair(lower, upper)? != (T::Real, T::Real) {
+                    return Err("interval integral requires real endpoints".into());
+                }
+                let mut inner = self.calculus_scope(variable)?;
+                inner.check_integral_domain(body, variable, [lower, upper])?;
+                if inner.infer(body)? != T::Real {
+                    return Err("interval integrand must be real-valued".into());
+                }
+                Ok(T::Real)
+            }
+            RealPower(a, b) => {
+                if pair(a, b)? != (T::Real, T::Real) {
+                    return Err("real power requires real operands".into());
+                }
+                if !self.positive_real(a) {
+                    return Err("real power requires a positive base (or an explicit positive-base premise)".into());
+                }
+                Ok(T::Real)
+            }
+            Sqrt(a) | Sin(a) | Cos(a) | Tan(a) | Exp(a) | Ln(a) | Log10(a) => {
+                if self.infer(a)? != T::Real {
+                    return Err("real function requires a real argument".into());
+                }
+                let zero = || Box::new(Constant(crate::ir::Constant::Zero(T::Real)));
+                match e {
+                    Sqrt(_) => {
+                        let nonnegative = match real_sign(a) {
+                            Some(sign) => sign != ExactOrdering::Less,
+                            None => self.assumptions.contains(&Inequality(zero(), a.clone())),
+                        };
+                        if !nonnegative {
+                            return Err("square root requires a nonnegative argument".into());
+                        }
+                    }
+                    Ln(_) | Log10(_) if !self.positive_real(a) => {
+                        return Err("logarithm requires a positive argument (or an explicit positive-argument premise)".into());
+                    }
+                    Tan(_) => {
+                        let cosine = Box::new(Cos(a.clone()));
+                        let nonzero = |lhs, rhs| LogicalNot(Box::new(Equality(lhs, rhs)));
+                        let defined = match as_scientific(a)
+                            .and_then(|angle| scientific::cosine_nonzero(&angle).ok().flatten())
+                        {
+                            Some(known) => known,
+                            None => {
+                                self.assumptions.contains(&nonzero(cosine.clone(), zero()))
+                                    || self.assumptions.contains(&nonzero(zero(), cosine))
+                            }
+                        };
+                        if !defined {
+                            return Err("tan requires nonzero cosine (or an explicit nonzero-cosine premise)".into());
+                        }
+                    }
+                    _ => {}
+                }
+                Ok(T::Real)
             }
             Conjugate(a) => {
                 if self.infer(a)? == T::Complex {

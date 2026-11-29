@@ -71,10 +71,21 @@ mathlang compute expression.dsn --input-notation dsn --format text
 # \frac{1}{2} - \sqrt{2}
 ```
 
-- 整数、`\sqrt{整数}`、`+`、`-`、`\cdot`、丸括弧、`\frac{式}{非零の有理定数}` を使う。たとえば `\frac{1+\sqrt{5}}{2}` や `(1+\sqrt{2})\cdot(1-\sqrt{2})` を入力できる。
+- 整数、`\sqrt{非負整数}`、`+`、`-`、`\cdot`、丸括弧、`\frac{式}{非零の有理定数}`、0〜5の整数べきを使う。根号の直前の係数は `2\sqrt{2}` のように書ける。たとえば `\frac{1+\sqrt{5}}{2}` や `(1+\sqrt{2})\cdot(1-\sqrt{2})` を入力できる。
 - 数値式を `=`、`\neq`、`<`、`>`、`\le`、`\ge`（`!=`、`<=`、`>=` も可）でつなぐと既存の厳密比較を行う。テキストでは確定した大小関係を表示し、JSONの `result.relation_holds` で入力した関係の真偽を返す。
 - トークン間には改行を含む空白を置ける。展開した数式は最大32項、分子・分母は各80桁、根号内は0〜200,000,000、括弧と分数の深さは最大64。構文エラーは入力内のバイト位置と終了2を返し、計算範囲の超過や分母ゼロは終了4を返す。
 - `--format text` は成功時に専用記法の式を1行出力する。出力が入力上限内に収まる場合、そのまま再入力できる。`--format json` または `--output PATH` では `result.dsn_notation` に同じ式が入り、`result.verification` で検算結果を確認できる。
+
+平方根を含む閉じた比較式は、同じDSNファイルで厳密計算と形式検証を実行できる。
+
+```sh
+printf '%s\n' '\sqrt{8}=2\sqrt{2}' > goal.dsn
+mathlang compute goal.dsn --input-notation dsn --emit-ir --format json
+mathlang proof plan goal.dsn --input-notation dsn --format json
+mathlang verify goal.dsn --input-notation dsn --output ./radical-evidence --format json
+```
+
+`--emit-ir` は厳密実数式と対応する科学関数の式の `result.math_ir.expression` と型を返す。比較式の型は `Proposition`。平方根を含む比較式では、証明計画の `result.obligation.goal` と同じ構造になる。負の根号やゼロ除算は定義域違反として拒否する。形式検証の自動手順は、平方因子を取り出せる整数根号と環演算を対象とし、証明が完了しない命題は `UNKNOWN` になる。
 
 ## 計算と検算
 

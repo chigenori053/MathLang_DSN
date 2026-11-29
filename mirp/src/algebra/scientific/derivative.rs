@@ -1,5 +1,5 @@
-use super::{exact, parse_with_bindings, positive_log_input, Expr};
-use crate::algebra::{invalid, AlgebraAnswer, Bindings};
+use super::{exact, positive_log_input, Expr};
+use crate::algebra::{invalid, AlgebraAnswer};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -33,11 +33,9 @@ pub enum DerivativeRule {
 }
 
 pub(in crate::algebra) fn differentiate(
-    source: &str,
+    original: Expr,
     variable: String,
-    bindings: &Bindings,
 ) -> Result<(AlgebraAnswer, Value), String> {
-    let original = parse_with_bindings(source, Some(&variable), Some(bindings))?;
     let mut variables = Default::default();
     original.variables(&mut variables);
     if variables.iter().any(|name| name != &variable) {

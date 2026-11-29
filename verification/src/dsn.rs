@@ -80,6 +80,35 @@ pub fn retrieval_key(e: &MathExpr) -> Result<String, String> {
                     }
                     return;
                 }
+                for interval in ["FiniteSum", "IntervalIntegral"] {
+                    if let Some(serde_json::Value::Array(parts)) = map.get_mut(interval) {
+                        if let [index, lower, upper, body] = parts.as_mut_slice() {
+                            let Some(name) = index.as_str().map(String::from) else {
+                                return;
+                            };
+                            rename(lower, bound);
+                            rename(upper, bound);
+                            *index = format!("#{}", bound.len()).into();
+                            bound.push(name);
+                            rename(body, bound);
+                            bound.pop();
+                            return;
+                        }
+                    }
+                }
+                if let Some(serde_json::Value::Array(parts)) = map.get_mut("DerivativeClaim") {
+                    if let [variable, function, derivative] = parts.as_mut_slice() {
+                        let Some(name) = variable.as_str().map(String::from) else {
+                            return;
+                        };
+                        *variable = format!("#{}", bound.len()).into();
+                        bound.push(name);
+                        rename(function, bound);
+                        rename(derivative, bound);
+                        bound.pop();
+                        return;
+                    }
+                }
                 for quantifier in ["ForAll", "Exists"] {
                     if let Some(serde_json::Value::Array(parts)) = map.get_mut(quantifier) {
                         if let (Some(name), 3) = (parts[0].as_str().map(String::from), parts.len())

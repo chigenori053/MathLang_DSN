@@ -159,6 +159,7 @@ fn calculate(input: Input, config: &Config) -> Result<Value> {
         }),
         Mode::Algebra => Some(Command::Algebra {
             expression: expression.into(),
+            emit_ir: false,
         }),
         Mode::Exact => None,
     };
@@ -173,7 +174,7 @@ fn calculate(input: Input, config: &Config) -> Result<Value> {
         };
         commands::execute(&cli, config, Format::Html, &mut envelope)
     } else {
-        commands::compute_dsn(expression, &mut envelope)
+        commands::compute_dsn(expression, false, &mut envelope)
     };
     let result_data = &envelope["result"];
     result.map_err(|mut error| {

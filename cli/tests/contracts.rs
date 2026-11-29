@@ -118,6 +118,94 @@ fn dsn_notation_normalizes_and_round_trips_through_compute() {
     fs::remove_dir_all(directory).unwrap();
 }
 
+const RADICAL_GOAL: &str = r"\sqrt{8}=2\sqrt{2}";
+
+#[test]
+fn dsn_radical_calculation_and_proof_share_the_same_math_ir() {
+    let directory = temp();
+    let input = directory.join("goal.dsn");
+    let input = input.to_str().unwrap();
+    let compute = ["compute", input, "--input-notation", "dsn", "--emit-ir"];
+    let plan = ["proof", "plan", input, "--input-notation", "dsn"];
+    fs::write(input, RADICAL_GOAL).unwrap();
+    let calculated = run(&compute, 0);
+    let planned = run(&plan, 0);
+    assert_eq!(calculated["result"]["relation_holds"], true);
+    assert_eq!(calculated["result"]["verification"]["status"], "VERIFIED");
+    assert_eq!(calculated["result"]["math_ir"]["type"], "Proposition");
+    assert_eq!(
+        calculated["result"]["math_ir"]["expression"],
+        planned["result"]["obligation"]["goal"]
+    );
+    assert_eq!(
+        planned["result"]["lean_statement"],
+        "((Real.sqrt (8 : ℝ)) = ((2 : ℝ) * (Real.sqrt (2 : ℝ))))"
+    );
+    assert_eq!(planned["formal_status"], "UNKNOWN");
+
+    fs::write(input, r"\frac{\sqrt{9}^{2}}{3}").unwrap();
+    let standalone = run(&compute, 0);
+    assert_eq!(standalone["result"]["dsn_notation"], "3");
+    assert_eq!(standalone["result"]["math_ir"]["type"], "Real");
+
+    for (source, diagnostic) in [
+        (r"\sqrt{-1}=0", "radicand"),
+        (r"\frac{\sqrt{8}}{2-2}=0", "nonzero"),
+    ] {
+        fs::write(input, source).unwrap();
+        assert!(run(&compute, 4)["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(diagnostic));
+        let output = directory.join("invalid-evidence");
+        let verified = run(
+            &[
+                "verify",
+                input,
+                "--input-notation",
+                "dsn",
+                "--output",
+                output.to_str().unwrap(),
+            ],
+            3,
+        );
+        assert_ne!(verified["formal_status"], "PROVED");
+        assert!(!output.exists());
+    }
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+#[ignore = "requires a working sealed Lean toolchain and host RSS monitoring"]
+fn dsn_radical_equality_is_proved_and_evidence_can_be_reloaded() {
+    let directory = temp();
+    let input = directory.join("goal.dsn");
+    let output = directory.join("evidence");
+    fs::write(&input, RADICAL_GOAL).unwrap();
+    let verified = run(
+        &[
+            "verify",
+            input.to_str().unwrap(),
+            "--input-notation",
+            "dsn",
+            "--output",
+            output.to_str().unwrap(),
+        ],
+        0,
+    );
+    assert_eq!(verified["formal_status"], "PROVED", "{verified:#}");
+    let registry = output.join("registry");
+    let evidence = fs::read_dir(registry)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let reloaded = run(&["evidence", "validate", evidence.to_str().unwrap()], 0);
+    assert_eq!(reloaded["formal_status"], "PROVED");
+    fs::remove_dir_all(directory).unwrap();
+}
+
 #[test]
 fn dsn_notation_reports_syntax_and_existing_calculation_limits() {
     let directory = temp();
@@ -131,7 +219,7 @@ fn dsn_notation_reports_syntax_and_existing_calculation_limits() {
     for source in [
         r"\frac{1}{2",
         r"\sqrt{\sqrt{2}}",
-        r"6\sqrt{2}",
+        r"6\sqrt{2}7",
         r"\sqrt{2} +",
         r"\input{file}",
     ] {
@@ -609,6 +697,175 @@ fn dsn_solve_verifies_linear_system_roots_and_classifies_degenerate_cases() {
     }
 }
 
+const FINITE_SUM_GOALS: [(&str, &str); 3] = [
+    (r"\sum_{i=1}^{4}{i^{2}}=30", "30"),
+    (r"\sum_{i=3}^{2}{i}=0", "0"),
+    (r"\sum_{i=-2}^{1}{i^{2}}=6", "6"),
+];
+
+#[test]
+fn finite_sum_calculation_and_proof_share_integer_scope() {
+    let dir = temp();
+    let input = dir.join("sum.dsn");
+    let file = input.to_str().unwrap();
+    let compute = ["compute", file, "--input-notation", "dsn", "--emit-ir"];
+    let plan = ["proof", "plan", file, "--input-notation", "dsn"];
+    for (source, value) in FINITE_SUM_GOALS.into_iter().chain([
+        (r"\sum\_{k=1}^{4}{k^{2}}=30", "30"),
+        (r"\sum_{i=a}^{b}{\frac{i}{1+1}+c}=9\mid a=1,b=3,c=2", "9"),
+    ]) {
+        fs::write(&input, source).unwrap();
+        let calculated = run(&compute, 0);
+        let result = &calculated["result"];
+        assert_eq!(result["answer"]["value"]["numerator"], value);
+        assert_eq!(result["answer"]["value"]["denominator"], "1");
+        assert_eq!(result["verification"]["status"], "VERIFIED");
+        assert_eq!(result["relation_holds"], true);
+        assert_eq!(result["math_ir"]["type"], "Proposition");
+        let planned = run(&plan, 0);
+        assert_eq!(
+            result["math_ir"]["expression"],
+            planned["result"]["obligation"]["goal"]
+        );
+        assert!(planned["result"]["lean_statement"]
+            .as_str()
+            .unwrap()
+            .contains("Finset.Icc"));
+    }
+    let standalone = run(&["algebra", r"\sum_{i=-2}^{1}{i^{2}}", "--emit-ir"], 0);
+    assert_eq!(standalone["result"]["math_ir"]["type"], "Rational");
+    assert_eq!(standalone["result"]["dsn_notation"], "6");
+    fs::write(&input, r"\sum_{i=1}^{4}{i^{2}}=29").unwrap();
+    assert_eq!(run(&compute, 0)["result"]["relation_holds"], false);
+
+    fs::write(&input, r"\forall n : \mathbb{Z}, {\sum_{i=n}^{n}{i}=n}").unwrap();
+    let symbolic = run(&plan, 0);
+    let lean = symbolic["result"]["lean_statement"].as_str().unwrap();
+    assert!(lean.contains("Finset.Icc v_n v_n"));
+    assert!(lean.contains("fun (v_i : ℤ)"));
+
+    let out = dir.join("invalid-evidence");
+    let verify = [
+        "verify",
+        file,
+        "--input-notation",
+        "dsn",
+        "--output",
+        out.to_str().unwrap(),
+    ];
+    for source in [
+        r"\sum_{i=i}^{3}{i}=0",
+        r"\sum_{i=1}^{3}{i}=i",
+        r"\sum_{i=1}^{3}{i}=6\mid i=2",
+        r"\sum_{i=\frac{1}{2}}^{3}{i}=6",
+    ] {
+        fs::write(&input, source).unwrap();
+        run(&compute, 4);
+        run(&verify, 3);
+        assert!(!out.exists());
+    }
+    assert_eq!(
+        run(&["algebra", r"\sum_{i=-2048}^{2047}{1}"], 0)["result"]["dsn_notation"],
+        "4096"
+    );
+    run(&["algebra", r"\sum_{i=-2048}^{2048}{1}"], 6);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn finite_sum_index_names_share_a_knowledge_retrieval_key() {
+    use mathlang_verification::dsn::retrieval_key;
+    let dir = temp();
+    let input = dir.join("sum.dsn");
+    let file = input.to_str().unwrap();
+    let plan = ["proof", "plan", file, "--input-notation", "dsn"];
+    let mut goals = Vec::new();
+    for source in [
+        r"\forall n : \mathbb{Z}, {\sum_{i=n}^{n}{i}=n}",
+        r"\forall n : \mathbb{Z}, {\sum_{j=n}^{n}{j}=n}",
+        r"\forall n : \mathbb{Z}, {\sum_{j=n}^{n+1}{j}=n}",
+    ] {
+        fs::write(&input, source).unwrap();
+        let goal: MathExpr =
+            serde_json::from_value(run(&plan, 0)["result"]["obligation"]["goal"].clone()).unwrap();
+        goals.push(goal);
+    }
+    assert_ne!(goals[0], goals[1]);
+    assert_eq!(
+        retrieval_key(&goals[0]).unwrap(),
+        retrieval_key(&goals[1]).unwrap()
+    );
+    assert_ne!(
+        retrieval_key(&goals[0]).unwrap(),
+        retrieval_key(&goals[2]).unwrap()
+    );
+
+    let source = std::path::Path::new(mathlang_cli::ROOT)
+        .join("mirp/knowledge/usm_math_v0_1_1/catalogue/scientific_ir_views.json");
+    let mut view = serde_json::from_slice::<Value>(&fs::read(source).unwrap()).unwrap()[0].clone();
+    view["knowledge_id"] = json!("TEST_SUM_VIEW");
+    view["conclusion"] = json!(serde_json::to_string(&goals[0]).unwrap());
+    view["activation_metadata"] = json!({});
+    view["provenance"]["source_type"] = json!("test");
+    view["provenance"]["source_id"] = json!("finite-sum-alpha-equivalence");
+    let catalogue = dir.join("knowledge.json");
+    write(&catalogue, &view);
+    fs::write(&input, r"\forall n : \mathbb{Z}, {\sum_{j=n}^{n}{j}=n}").unwrap();
+    let planned = run(
+        &[
+            "proof",
+            "plan",
+            file,
+            "--input-notation",
+            "dsn",
+            "--knowledge",
+            catalogue.to_str().unwrap(),
+        ],
+        0,
+    );
+    assert_eq!(
+        planned["result"]["nodes"][0]["source_knowledge"][0]["id"],
+        "TEST_SUM_VIEW"
+    );
+    assert_eq!(planned["formal_status"], "UNKNOWN");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires a working sealed Lean toolchain and host RSS monitoring"]
+fn finite_sums_are_proved_and_replayed_with_sealed_evidence() {
+    let dir = temp();
+    let input = dir.join("sum.dsn");
+    let file = input.to_str().unwrap();
+    for (index, (source, _)) in FINITE_SUM_GOALS.into_iter().enumerate() {
+        fs::write(&input, source).unwrap();
+        let out = dir.join(index.to_string());
+        let result = run(
+            &[
+                "verify",
+                file,
+                "--input-notation",
+                "dsn",
+                "--output",
+                out.to_str().unwrap(),
+            ],
+            0,
+        );
+        assert_eq!(result["formal_status"], "PROVED", "{result:#}");
+        let evidence = fs::read_dir(out.join("registry"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(
+            run(&["evidence", "validate", evidence.to_str().unwrap()], 0)["formal_status"],
+            "PROVED"
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn dsn_calculus_reuses_verified_polynomials_for_sums_derivatives_and_integrals() {
     for (input, output, operation) in [
@@ -668,6 +925,133 @@ fn dsn_calculus_reuses_verified_polynomials_for_sums_derivatives_and_integrals()
     ] {
         run(&["algebra", input], exit);
     }
+}
+
+const CALCULUS_GOALS: [&str; 3] = [
+    r"\frac{d}{dx}{sin(x)}=cos(x)",
+    r"\int_{0}^{\pi}{sin(x)}\,dx=2",
+    r"\int_{\pi}^{0}{sin(x)}\,dx=-2",
+];
+
+#[test]
+fn calculus_calculation_and_proof_share_scoped_ir() {
+    let dir = temp();
+    let input = dir.join("calculus.dsn");
+    let file = input.to_str().unwrap();
+    let compute = ["compute", file, "--input-notation", "dsn", "--emit-ir"];
+    let plan = ["proof", "plan", file, "--input-notation", "dsn"];
+    for (goal, lean_fragment) in CALCULUS_GOALS
+        .into_iter()
+        .zip(["HasDerivAt", "intervalIntegral", "intervalIntegral"])
+        .chain([
+            (r"\frac{d}{dx}{x^2}=2x", "HasDerivAt"),
+            (r"\int_0^1{x^2}\,dx=\frac{1}{3}", "intervalIntegral"),
+        ])
+    {
+        fs::write(&input, goal).unwrap();
+        let calculation = run(&compute, 0);
+        let planned = run(&plan, 0);
+        assert_eq!(calculation["result"]["relation_holds"], true, "{goal}");
+        assert_eq!(calculation["result"]["math_ir"]["type"], "Proposition");
+        assert_eq!(
+            calculation["result"]["math_ir"]["expression"],
+            planned["result"]["obligation"]["goal"]
+        );
+        assert!(planned["result"]["lean_statement"]
+            .as_str()
+            .unwrap()
+            .contains(lean_fragment));
+    }
+    let slope = run(&["algebra", r"\frac{d}{dx}{sin(x)}", "--emit-ir"], 0);
+    assert!(slope["result"]["math_ir"]["expression"]["DerivativeClaim"].is_array());
+    let integral = run(&["algebra", r"\int_{1}^{2}{ln(x)}\,dx", "--emit-ir"], 0);
+    assert_eq!(integral["result"]["math_ir"]["type"], "Real");
+    assert!(integral["result"]["math_ir"]["expression"]["IntervalIntegral"].is_array());
+    let tangent = run(&["algebra", r"\int_{0}^{1}{tan(x)}\,dx", "--emit-ir"], 0);
+    assert_eq!(tangent["result"]["math_ir"]["type"], "Real");
+
+    fs::write(&input, r"\int_{\pi}^{0}{sin(x)}\,dx=2").unwrap();
+    assert_eq!(run(&compute, 0)["result"]["relation_holds"], false);
+    fs::write(&input, r"\frac{d}{dx}{sin(x)}=sin(x)").unwrap();
+    let unverified = run(&compute, 0);
+    assert_eq!(unverified["result"]["verification"]["status"], "UNKNOWN");
+    assert!(unverified["result"].get("relation_holds").is_none());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn calculus_rejects_out_of_domain_intervals_before_evidence() {
+    let dir = temp();
+    let input = dir.join("invalid.dsn");
+    let file = input.to_str().unwrap();
+    let out = dir.join("invalid-evidence");
+    let compute = ["compute", file, "--input-notation", "dsn", "--emit-ir"];
+    let verify = [
+        "verify",
+        file,
+        "--input-notation",
+        "dsn",
+        "--output",
+        out.to_str().unwrap(),
+    ];
+    for (goal, diagnostic) in [
+        (r"\int_{0}^{\pi}{tan(x)}\,dx=0", "tangent pole"),
+        (r"\int_{\pi}^{0}{tan(x)}\,dx=0", "tangent pole"),
+        (r"\int_{0}^{\pi/2}{tan(x)}\,dx=0", "tangent pole"),
+        (r"\int_{-1}^{1}{ln(x)}\,dx=0", "positive argument"),
+        (r"\int_{1}^{0}{log(x)}\,dx=0", "positive argument"),
+    ] {
+        fs::write(&input, goal).unwrap();
+        for response in [run(&compute, 4), run(&verify, 3)] {
+            assert!(
+                response["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains(diagnostic),
+                "{goal}"
+            );
+        }
+        assert!(!out.exists());
+    }
+    fs::write(&input, r"\int_{x}^{1}{sin(x)}\,dx=0").unwrap();
+    run(&verify, 3);
+    assert!(!out.exists());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires a working sealed Lean toolchain and host RSS monitoring"]
+fn calculus_goals_are_proved_and_replayed_with_sealed_evidence() {
+    let dir = temp();
+    let input = dir.join("calculus.dsn");
+    let file = input.to_str().unwrap();
+    for (index, goal) in CALCULUS_GOALS.into_iter().enumerate() {
+        fs::write(&input, goal).unwrap();
+        let out = dir.join(index.to_string());
+        let verified = run(
+            &[
+                "verify",
+                file,
+                "--input-notation",
+                "dsn",
+                "--output",
+                out.to_str().unwrap(),
+            ],
+            0,
+        );
+        assert_eq!(verified["formal_status"], "PROVED", "{verified:#}");
+        let evidence = fs::read_dir(out.join("registry"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(
+            run(&["evidence", "validate", evidence.to_str().unwrap()], 0)["formal_status"],
+            "PROVED"
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -910,6 +1294,342 @@ fn dsn_matches_substitution_and_repeated_integration_by_parts() {
             .unwrap()
             .contains(message));
     }
+}
+
+const ANTIDERIVATIVE_CASES: [(&str, &str); 2] = [
+    (r"\int{x e^{x²}}\,dx", "substitution"),
+    (r"\int{x e^x}\,dx", "parts"),
+];
+
+#[test]
+fn calculated_antiderivative_exports_a_reusable_proof_request() {
+    use mathlang_mirp::algebra::scientific::Integral;
+    use mathlang_verification::ir::from_scientific;
+    let dir = temp();
+    let input = dir.join("primitive.dsn");
+    let file = input.to_str().unwrap();
+    for (source, rule) in ANTIDERIVATIVE_CASES {
+        fs::write(&input, source).unwrap();
+        let c = run(
+            &["compute", file, "--input-notation", "dsn", "--emit-ir"],
+            0,
+        );
+        let result = &c["result"];
+        assert_eq!(result["verification"]["status"], "EXACT");
+        assert!(c["formal_status"].is_null());
+        let calculation: Integral =
+            serde_json::from_value(result["answer"]["result"].clone()).unwrap();
+        assert!(result["answer"]["result"]["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["rule"] == rule));
+        let expected = MathExpr::DerivativeClaim(
+            calculation.variable,
+            Box::new(from_scientific(&calculation.primitive)),
+            Box::new(from_scientific(&calculation.integrand)),
+        );
+        let request = &result["proof_request"];
+        assert_eq!(request["obligation"]["goal"], json!(expected));
+        assert_eq!(
+            result["math_ir"]["expression"],
+            request["obligation"]["goal"]
+        );
+        assert_eq!(request["recipe"], "Antiderivative");
+        assert_eq!(request["obligation"]["proof_status"], "UNKNOWN");
+        let planned = run(&["proof", "plan", file, "--input-notation", "dsn"], 0);
+        assert_eq!(planned["result"]["obligation"], request["obligation"]);
+        assert!(planned["result"]["lean_statement"]
+            .as_str()
+            .unwrap()
+            .contains("HasDerivAt"));
+    }
+    let polynomial = run(&["algebra", r"\int{2x}\,dx", "--emit-ir"], 0);
+    assert_eq!(polynomial["result"]["answer"]["kind"], "ANTIDERIVATIVE");
+    assert_eq!(polynomial["result"]["math_ir"]["type"], "Proposition");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn antiderivative_domain_failures_leave_no_proof_request_or_evidence() {
+    let dir = temp();
+    let input = dir.join("invalid.dsn");
+    let file = input.to_str().unwrap();
+    let out = dir.join("invalid-evidence");
+    let verify = [
+        "verify",
+        file,
+        "--input-notation",
+        "dsn",
+        "--output",
+        out.to_str().unwrap(),
+    ];
+    let compute = ["compute", file, "--input-notation", "dsn", "--emit-ir"];
+    for (source, exit, diagnostic) in [
+        (r"\int{ln(-1)}\,dx", 4, "positive argument"),
+        (r"\int{tan(π/2)}\,dx", 4, "tan is undefined"),
+        (r"\int{x ln(x²)}\,dx", 3, "positive argument"),
+    ] {
+        fs::write(&input, source).unwrap();
+        for response in [run(&compute, exit), run(&verify, exit)] {
+            assert!(
+                response["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains(diagnostic),
+                "{source}"
+            );
+            assert!(response["result"].get("proof_request").is_none());
+        }
+        assert!(!out.exists());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires a working sealed Lean toolchain and host RSS monitoring"]
+fn antiderivative_proofs_check_calculated_functions_and_reject_a_wrong_slope() {
+    let dir = temp();
+    for (source, rule) in ANTIDERIVATIVE_CASES {
+        let candidate = run(&["algebra", source, "--emit-ir"], 0);
+        let request = dir.join(format!("{rule}.json"));
+        let evidence = dir.join(rule);
+        write(&request, &candidate["result"]["proof_request"]);
+        let verified = run(
+            &[
+                "verify",
+                request.to_str().unwrap(),
+                "--output",
+                evidence.to_str().unwrap(),
+            ],
+            0,
+        );
+        assert_eq!(verified["formal_status"], "PROVED", "{verified:#}");
+        let registry = fs::read_dir(evidence.join("registry"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(
+            run(&["evidence", "validate", registry.to_str().unwrap()], 0)["formal_status"],
+            "PROVED"
+        );
+        if rule == "parts" {
+            let mut wrong_slope = candidate["result"]["proof_request"].clone();
+            wrong_slope["obligation"]["goal"]["DerivativeClaim"][2] =
+                json!({"Constant": {"Zero": "Real"}});
+            let request = dir.join("wrong-slope.json");
+            write(&request, &wrong_slope);
+            let invalid = run(
+                &[
+                    "verify",
+                    request.to_str().unwrap(),
+                    "--output",
+                    dir.join("wrong-slope").to_str().unwrap(),
+                ],
+                0,
+            );
+            assert_eq!(invalid["formal_status"], "UNKNOWN");
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+const TRACE_DSN: &str = r"\operatorname{Tr}(\begin{bmatrix}\frac{1}{2} & -\frac{1}{2} \cdot i \\ \frac{1}{2} \cdot i & \frac{1}{2}\end{bmatrix})=1";
+
+#[test]
+fn dsn_linear_algebra_uses_typed_shapes_adjoint_and_trace() {
+    let vector = run(
+        &[
+            "algebra",
+            r"\begin{pmatrix}1+i \\ -2\end{pmatrix}",
+            "--emit-ir",
+        ],
+        0,
+    );
+    assert_eq!(
+        vector["result"]["math_ir"]["type"],
+        json!({"Vector":["Complex",{"Fixed":2}]})
+    );
+    assert_eq!(
+        vector["result"]["math_ir"]["expression"]["Constant"]["VectorLiteral"][0]["imaginary"]
+            ["numerator"],
+        "1"
+    );
+    let adjoint = run(
+        &[
+            "algebra",
+            r"\begin{bmatrix}1 & i & 0 \\ 0 & 1 & 2\end{bmatrix}^{\dagger}",
+            "--emit-ir",
+        ],
+        0,
+    );
+    assert_eq!(
+        adjoint["result"]["math_ir"]["type"],
+        json!({"Matrix":["Complex",{"Fixed":3},{"Fixed":2}]})
+    );
+    assert!(
+        adjoint["result"]["math_ir"]["expression"]["Adjoint"]["Constant"]["MatrixLiteral"]
+            .is_array()
+    );
+    let rectangular = run(
+        &[
+            "algebra",
+            r"\begin{bmatrix}1 & 2\end{bmatrix} * \begin{bmatrix}3 \\ 4\end{bmatrix}",
+            "--emit-ir",
+        ],
+        0,
+    );
+    assert_eq!(
+        rectangular["result"]["math_ir"]["type"],
+        json!({"Matrix":["Complex",{"Fixed":1},{"Fixed":1}]})
+    );
+    assert!(rectangular["result"]["math_ir"]["expression"]["MatrixMultiply"].is_array());
+
+    let dir = temp();
+    let input = dir.join("matrix.dsn");
+    let file = input.to_str().unwrap();
+    let plan = ["proof", "plan", file, "--input-notation", "dsn"];
+    fs::write(&input, r"\forall A : \mathbb{C}^{2\times3}, \forall B : \mathbb{C}^{3×2}, {Tr((A\cdot B)†)=Tr((A\cdot B)†)}").unwrap();
+    let accepted = run(&plan, 0);
+    let goal = &accepted["result"]["obligation"]["goal"]["ForAll"][2]["ForAll"][2];
+    assert!(goal["Equality"][0]["Trace"]["Adjoint"]["MatrixMultiply"].is_array());
+    let lean = accepted["result"]["lean_statement"].as_str().unwrap();
+    assert!(lean.contains("Matrix (Fin 2) (Fin 3) ℂ") && lean.contains(".conjTranspose).trace"));
+    fs::write(
+        &input,
+        r"\forall n : \mathbb{N}, \forall v : \mathbb{C}^{n}, {v=v}",
+    )
+    .unwrap();
+    assert!(run(&plan, 0)["result"]["lean_statement"]
+        .as_str()
+        .unwrap()
+        .contains("Fin v_n → ℂ"));
+
+    let out = dir.join("invalid-evidence");
+    for (source, diagnostic) in [
+        (
+            r"\forall A : \mathbb{C}^{2\times3}, \forall B : \mathbb{C}^{2\times2}, {A*B=A*B}",
+            "matrix product/operator domain mismatch",
+        ),
+        (
+            r"\forall A : \mathbb{C}^{2\times3}, {Tr(A)=1}",
+            "trace requires square matrix",
+        ),
+        (
+            r"\begin{bmatrix}1&2\\3\end{bmatrix}=\begin{bmatrix}1&2\\3\end{bmatrix}",
+            "rectangular shape",
+        ),
+    ] {
+        fs::write(&input, source).unwrap();
+        let rejected = run(
+            &[
+                "verify",
+                file,
+                "--input-notation",
+                "dsn",
+                "--output",
+                out.to_str().unwrap(),
+            ],
+            3,
+        );
+        assert!(
+            rejected["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(diagnostic),
+            "{source}"
+        );
+        assert!(!out.exists());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+fn calculated_density_trace() -> Value {
+    let fixture = std::path::Path::new(mathlang_cli::ROOT)
+        .join("mirp/fixtures/calculation/quantum_density_matrix.json");
+    run(&["compute", fixture.to_str().unwrap(), "--emit-ir"], 0)
+}
+
+#[test]
+fn quantum_trace_request_embeds_entries_and_matches_the_dsn_goal() {
+    let calculated = calculated_density_trace();
+    let result = &calculated["result"];
+    let outcome = &result["answer"]["result"]["outcome"];
+    let request = &result["proof_request"];
+    assert!(calculated["formal_status"].is_null());
+    assert_eq!(request["obligation"]["proof_status"], "UNKNOWN");
+    assert_eq!(request["obligation"]["assumptions"], json!([]));
+    let goal = &request["obligation"]["goal"];
+    assert_eq!(result["math_ir"]["expression"], *goal);
+    assert_eq!(
+        goal["Equality"][0]["Trace"]["Constant"]["MatrixLiteral"],
+        outcome["state"]["entries"]
+    );
+    assert_eq!(goal["Equality"][1], json!({"Constant":{"One":"Complex"}}));
+
+    let dir = temp();
+    let file = dir.join("trace.dsn");
+    fs::write(&file, TRACE_DSN).unwrap();
+    let planned = run(
+        &[
+            "proof",
+            "plan",
+            file.to_str().unwrap(),
+            "--input-notation",
+            "dsn",
+        ],
+        0,
+    );
+    assert_eq!(planned["result"]["obligation"]["goal"], *goal);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires a working sealed Lean toolchain and host RSS monitoring"]
+fn density_trace_is_proved_from_entries_and_wrong_trace_stays_unknown() {
+    let dir = temp();
+    let calculated = calculated_density_trace();
+    let request = dir.join("trace.json");
+    let mut claim = calculated["result"]["proof_request"].clone();
+    write(&request, &claim);
+    let out = dir.join("evidence");
+    let verified = run(
+        &[
+            "verify",
+            request.to_str().unwrap(),
+            "--output",
+            out.to_str().unwrap(),
+        ],
+        0,
+    );
+    assert_eq!(verified["formal_status"], "PROVED", "{verified:#}");
+    let registry = fs::read_dir(out.join("registry"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert_eq!(
+        run(&["evidence", "validate", registry.to_str().unwrap()], 0)["formal_status"],
+        "PROVED"
+    );
+
+    claim["obligation"]["goal"]["Equality"][0]["Trace"]["Constant"]["MatrixLiteral"][0][0]
+        ["real"] = json!({"numerator":"0","denominator":"1"});
+    write(&request, &claim);
+    let changed = run(
+        &[
+            "verify",
+            request.to_str().unwrap(),
+            "--output",
+            dir.join("changed-matrix").to_str().unwrap(),
+        ],
+        0,
+    );
+    assert_eq!(changed["formal_status"], "UNKNOWN");
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -1176,6 +1896,184 @@ fn graph_export_saves_offline_html_and_reports_unsupported_results() {
         assert!(unsupported.stdout.is_empty());
     }
     fs::remove_dir_all(directory).unwrap();
+}
+
+const SCIENTIFIC_GOALS: [&str; 2] = ["ln(e)=1", r"\forall x : \mathbb{R}, {sin²x+cos²x=1}"];
+
+#[test]
+fn scientific_computation_and_proof_share_ir_and_preserve_unknown() {
+    let dir = temp();
+    let input = dir.join("goal.dsn");
+    let file = input.to_str().unwrap();
+    let compute = ["compute", file, "--input-notation", "dsn", "--emit-ir"];
+    let plan = ["proof", "plan", file, "--input-notation", "dsn"];
+    for (source, calculation_status, holds) in [
+        (SCIENTIFIC_GOALS[0], "VERIFIED", json!(true)),
+        ("sin²(0)+cos²(0)=1", "VERIFIED", json!(true)),
+        ("sin(1)=0", "UNKNOWN", Value::Null),
+    ] {
+        fs::write(&input, source).unwrap();
+        let computed = run(&compute, 0);
+        assert_eq!(
+            computed["result"]["verification"]["status"],
+            calculation_status
+        );
+        assert_eq!(computed["result"]["relation_holds"], holds);
+        let math_ir = &computed["result"]["math_ir"];
+        assert_eq!(math_ir["type"], "Proposition");
+        assert_eq!(
+            math_ir["expression"],
+            run(&plan, 0)["result"]["obligation"]["goal"]
+        );
+        assert_eq!(
+            math_ir,
+            &run(&["algebra", source, "--emit-ir"], 0)["result"]["math_ir"]
+        );
+    }
+
+    for (source, lean) in [
+        ("tan(π/7)=0", "(Real.tan (Real.pi / (7 : ℝ)))"),
+        ("tan(-π/7)=0", "Real.tan"),
+        ("log(10)=1", "Real.logb (10 : ℝ)"),
+        ("e^{1/2}=exp(1/2)", "Real.rpow"),
+        (
+            r"\forall x : \mathbb{R}, {0<x \implies ln(x)=ln(x)}",
+            "Real.log v_x",
+        ),
+        (
+            r"\forall x : \mathbb{R}, {cos(x)\ne 0 \implies tan(x)=tan(x)}",
+            "Real.tan v_x",
+        ),
+    ] {
+        fs::write(&input, source).unwrap();
+        assert!(
+            run(&plan, 0)["result"]["lean_statement"]
+                .as_str()
+                .unwrap()
+                .contains(lean),
+            "{source}"
+        );
+    }
+
+    let view = std::path::Path::new(mathlang_cli::ROOT)
+        .join("mirp/knowledge/usm_math_v0_1_1/catalogue/scientific_ir_views.json");
+    for (goal, id) in [
+        (SCIENTIFIC_GOALS[1], "IR_RET_HS_SIN_COS_SQUARE"),
+        (
+            r"\forall t : \mathbb{R}, {ln(exp(t))=t}",
+            "IR_RET_HS_LOG_EXP",
+        ),
+    ] {
+        fs::write(&input, goal).unwrap();
+        let mut args = plan.to_vec();
+        args.extend(["--knowledge", view.to_str().unwrap()]);
+        let planned = run(&args, 0);
+        assert_eq!(
+            planned["result"]["nodes"][0]["source_knowledge"][0]["id"],
+            id
+        );
+        assert_eq!(planned["formal_status"], "UNKNOWN");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn scientific_domain_violations_fail_before_formal_evidence() {
+    let dir = temp();
+    let input = dir.join("goal.dsn");
+    let file = input.to_str().unwrap();
+    let out = dir.join("evidence");
+    let verify = [
+        "verify",
+        file,
+        "--input-notation",
+        "dsn",
+        "--output",
+        out.to_str().unwrap(),
+    ];
+    for (goal, diagnostic) in [
+        ("ln(0)=0", "positive argument"),
+        ("log(-1)=0", "positive argument"),
+        ("tan(π/2)=0", "tan"),
+        ("tan(-3π/2)=0", "tan"),
+        ("tan(-π/2)=0", "tan"),
+    ] {
+        fs::write(&input, goal).unwrap();
+        let compute = ["compute", file, "--input-notation", "dsn", "--emit-ir"];
+        for response in [run(&compute, 4), run(&verify, 3)] {
+            assert!(
+                response["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains(diagnostic),
+                "{goal}"
+            );
+        }
+        assert!(!out.exists());
+    }
+    for (goal, diagnostic) in [
+        (
+            r"\forall x : \mathbb{R}, {ln(x)=ln(x)}",
+            "positive-argument premise",
+        ),
+        (
+            r"\forall x : \mathbb{R}, {tan(x)=tan(x)}",
+            "nonzero-cosine premise",
+        ),
+        (
+            r"\forall x : \mathbb{R}, {x^{1/2}=exp(x)}",
+            "positive-base premise",
+        ),
+    ] {
+        fs::write(&input, goal).unwrap();
+        assert!(run(&verify, 3)["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(diagnostic));
+        assert!(!out.exists());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires a working sealed Lean toolchain and host RSS monitoring"]
+fn scientific_identities_and_unknown_replay_with_sealed_evidence() {
+    let dir = temp();
+    let input = dir.join("goal.dsn");
+    for (index, (goal, status)) in [
+        (SCIENTIFIC_GOALS[0], "PROVED"),
+        (SCIENTIFIC_GOALS[1], "PROVED"),
+        ("sin(1)=0", "UNKNOWN"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        fs::write(&input, goal).unwrap();
+        let out = dir.join(index.to_string());
+        let verified = run(
+            &[
+                "verify",
+                input.to_str().unwrap(),
+                "--input-notation",
+                "dsn",
+                "--output",
+                out.to_str().unwrap(),
+            ],
+            0,
+        );
+        assert_eq!(verified["formal_status"], status, "{verified:#}");
+        let evidence = fs::read_dir(out.join("registry"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(
+            run(&["evidence", "validate", evidence.to_str().unwrap()], 0)["formal_status"],
+            status
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -1688,9 +2586,9 @@ fn pipeline_runs_lean_only_for_dsn_computable_cases() {
         &json!({"obligation":o,"recipe":recipe,"refutation":refutation}),
     );
     let mut bad = json!(o);
-    bad["id"] = json!("SQRT");
-    bad["goal"] = json!({"Sqrt":{"Variable":"x"}});
-    write(&inputs.join("b-sqrt.json"), &bad);
+    bad["id"] = json!("LIMIT");
+    bad["goal"] = json!({"Limit":{"Variable":"x"}});
+    write(&inputs.join("b-limit.json"), &bad);
     let out = p.join("run");
     let v = run(
         &[
@@ -1707,7 +2605,7 @@ fn pipeline_runs_lean_only_for_dsn_computable_cases() {
     assert_eq!(summary["cases"], 2);
     assert_eq!(summary["dsn_computable"], 1);
     assert_eq!(summary["lean_checked"], 0);
-    assert_eq!(summary["blocked"][0]["id"], "SQRT");
+    assert_eq!(summary["blocked"][0]["id"], "LIMIT");
     assert_eq!(summary["blocked"][0]["blocked_at"], "ir_decode");
     assert!(v["result"]["stage2"]
         .as_array()

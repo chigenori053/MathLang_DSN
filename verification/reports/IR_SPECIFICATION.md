@@ -23,10 +23,20 @@ shadowing、未宣言関数、未束縛の寸法、不正な添字、無定義�
 | ノード | 意味、条件、Lean対応 |
 |---|---|
 | Constant / Variable | 明示した型の厳密定数・束縛変数。Identityは正方行列/自己作用素に限定 |
+| ComplexLiteral / VectorLiteral / MatrixLiteral | 既約の有理数で実部・虚部を保持するリテラル。ベクトル・行列は正の有限寸法を持ち、行列の行長を揃える。量子計算の密度行列は成分を含む行列定数としてトレースを検査する。 |
 | Add / Subtract | 同型・同寸法のscalar/座標配列/行列/Hilbert状態/作用素の加減算。Nat減算はNatのmonus |
 | Multiply | 同型scalar積、またはComplex scalar × Hilbert状態のscalar作用。行列積と区別 |
 | Divide | 同じfieldの除算。非零リテラル、または明示した `denominator ≠ 0` 前提が必要 |
 | Power | scalarのNat冪 |
+| IntToRational | 整数を有理数へ正確に埋め込む。 |
+| FiniteSum | 整数の上下限を外側の文脈で、被加数を整数添字の束縛下で型検査する。有理数和を `Finset.sum (Finset.Icc lower upper)` に変換し、逆順の区間は空和とする。Knowledgeの検索キーでは被加数中の添字だけをα正規化する。 |
+| DerivativeClaim | 実数変数を元の式と導関数で束縛する。各実数点での `HasDerivAt` としてLeanに変換する。不定積分から生成する証明要求では、原始関数を微分対象にし、被積分関数を導関数とする。 |
+| IntervalIntegral | 上下限は外側の文脈で、被積分関数は実数変数の束縛下で型検査する。向き付きの `intervalIntegral` に変換する。対数と正接の定義域を区間全体で確認する。 |
+| RealPower | 正の実数を底とする実数冪。Leanでは `Real.rpow`。 |
+| Sin / Cos / Tan / Exp | 実数関数。三角関数の入力はラジアンで、`Tan` では余弦の非零性を要求する。 |
+| Ln / Log10 | 正の実数を引数とする自然対数と常用対数。Leanでは `Real.log` と `Real.logb 10`。 |
+| Pi / Euler | 実数定数。Leanでは `Real.pi` と `Real.exp 1`。 |
+| Sqrt | 非負の実数に対する主平方根。閉じた式の厳密比較または明示的な非負前提で定義域を確認し、Leanの `Real.sqrt` に変換する。 |
 | Conjugate | Complexの `star` |
 | Norm | Real、Complex、Euclidean Hilbert状態のnorm。coordinate Vectorのsup normをEuclidean normと混同しない |
 | InnerProduct | 同じ複素Hilbert空間、`inner ℂ`（第1引数を共役） |

@@ -3,7 +3,7 @@ mod integral;
 pub(super) use derivative::differentiate;
 pub use derivative::{Derivative, DerivativeRule};
 pub(super) use integral::integrate;
-pub use integral::{Integral, IntegralDetail, IntegralRule};
+pub use integral::{validate_interval_function, Integral, IntegralDetail, IntegralRule};
 
 use super::{call, invalid, name, syntax, AlgebraAnswer, AlgebraResult, Bindings, Q};
 use crate::exact::{ExactExpression, ExactOrdering, ExactRational, RadicalTerm};
@@ -81,6 +81,10 @@ pub fn uses_scientific(source: &str) -> bool {
     uses_scientific_unless_bound(source, |word| explicit_variable(source, word))
 }
 
+pub fn uses_scientific_in_variables(source: &str, variables: &[&str]) -> bool {
+    uses_scientific_unless_bound(source, |word| variables.contains(&word))
+}
+
 pub(super) fn uses_scientific_in_scope(source: &str, variable: &str, bindings: &Bindings) -> bool {
     uses_scientific_unless_bound(source, |word| {
         word == variable || bindings.contains_key(word)
@@ -132,7 +136,7 @@ fn uses_scientific_unless_bound(source: &str, bound: impl Fn(&str) -> bool) -> b
             continue;
         }
         let (word, tail) = remaining.split_at(len);
-        if builtin(word) && tail.trim_start().starts_with(['(', '{']) {
+        if builtin(word) && tail.trim_start().starts_with(['(', '{', '²']) {
             return true;
         }
         if matches!(word, "e" | "pi") && !bound(word) {
@@ -190,7 +194,7 @@ fn lex(input: &str) -> Result<Vec<&str>, String> {
 
 struct Parser<'a> {
     tokens: &'a [&'a str],
-    bound: Option<&'a str>,
+    bound: &'a [&'a str],
     bindings: Option<&'a Bindings>,
 }
 impl Parser<'_> {
@@ -214,6 +218,16 @@ impl Parser<'_> {
         }
         Ok(inner)
     }
+    fn trig(&mut self, function: fn(Box<Expr>) -> Expr) -> Result<Expr, String> {
+        if self.peek() != "²" {
+            return Ok(function(Box::new(self.group()?)));
+        }
+        self.take();
+        // In sin²x the exponent belongs to sin(x), ahead of following multiplication.
+        let value = function(Box::new(self.expression(5)?));
+        Ok(Expr::Pow(Box::new(value), Box::new(Expr::Integer(2))))
+    }
+
     fn expression(&mut self, min: u8) -> Result<Expr, String> {
         let mut value = match self.peek() {
             "(" | "{" => self.group()?,
@@ -235,13 +249,13 @@ impl Parser<'_> {
                 match token {
                     r"\frac" => Expr::Div(Box::new(self.group()?), Box::new(self.group()?)),
                     r"\sqrt" => Expr::Sqrt(Box::new(self.group()?)),
-                    "sin" | r"\sin" => Expr::Sin(Box::new(self.group()?)),
-                    "cos" | r"\cos" => Expr::Cos(Box::new(self.group()?)),
-                    "tan" | r"\tan" => Expr::Tan(Box::new(self.group()?)),
+                    "sin" | r"\sin" => self.trig(Expr::Sin)?,
+                    "cos" | r"\cos" => self.trig(Expr::Cos)?,
+                    "tan" | r"\tan" => self.trig(Expr::Tan)?,
                     "exp" | r"\exp" => Expr::Exp(Box::new(self.group()?)),
                     "ln" | r"\ln" => Expr::Ln(Box::new(self.group()?)),
                     "log" | r"\log" => Expr::Log(Box::new(self.group()?)),
-                    token if Some(token) == self.bound => Expr::Variable(token.into()),
+                    token if self.bound.contains(&token) => Expr::Variable(token.into()),
                     token
                         if self
                             .bindings
@@ -312,11 +326,19 @@ fn parse_expr(text: &str, bound: Option<&str>) -> Result<Expr, String> {
     parse_with_bindings(text, bound, None)
 }
 
-fn parse_with_bindings(
+pub(super) fn parse_with_bindings(
     text: &str,
     bound: Option<&str>,
     bindings: Option<&Bindings>,
 ) -> Result<Expr, String> {
+    parse_scoped(text, bound.as_slice(), bindings)
+}
+
+pub fn parse_with_variables(text: &str, variables: &[&str]) -> Result<Expr, String> {
+    parse_scoped(text, variables, None)
+}
+
+fn parse_scoped(text: &str, bound: &[&str], bindings: Option<&Bindings>) -> Result<Expr, String> {
     let tokens = lex(text)?;
     let mut parser = Parser {
         tokens: &tokens,
@@ -645,6 +667,27 @@ fn exact(expr: &Expr, argument: Option<&Exact>) -> Result<Option<Exact>, String>
     }))
 }
 
+/// Compare a scientific value with zero using only the exact evaluator.
+pub fn exact_sign(expr: &Expr) -> Result<Option<ExactOrdering>, String> {
+    let ordering = match exact(expr, None)? {
+        Some(Exact::Pi(value)) if value < Q::zero() => ExactOrdering::Less,
+        Some(Exact::Pi(value)) if value.is_zero() => ExactOrdering::Equal,
+        Some(Exact::Pi(_) | Exact::Exponential(_)) => ExactOrdering::Greater,
+        Some(Exact::Algebraic(value)) => value.compare_values(&term(Q::zero(), 1))?.ordering,
+        None => return Ok(None),
+    };
+    Ok(Some(ordering))
+}
+
+/// For exact rational multiples of pi, poles occur at half-integer multiples.
+pub fn cosine_nonzero(expr: &Expr) -> Result<Option<bool>, String> {
+    Ok(match exact(expr, None)? {
+        Some(Exact::Pi(value)) => Some(value.denom() != &BigInt::from(2)),
+        Some(value) if q(&value).is_some_and(|q| q.is_zero()) => Some(true),
+        _ => None,
+    })
+}
+
 fn approximate(expr: &Expr, argument: Option<f64>) -> Result<f64, String> {
     use Expr::*;
     let sub = |a| approximate(a, argument);
@@ -820,14 +863,21 @@ fn comparison(
     let expr = parse_expr(left, None)?;
     let right = parse_expr(right, None)?;
     let (left, a) = number(&expr, None)?;
-    let (_, b) = number(&right, None)?;
-    let equal = match (a, b) {
+    let equal = equality(a, number(&right, None)?.1)?;
+    *value = Some(left);
+    *claim = Some(Claim { right, equal });
+    Ok(expr)
+}
+
+pub(super) fn exact_equality(left: &Expr, right: &Expr) -> Result<Option<bool>, String> {
+    equality(exact(left, None)?, exact(right, None)?)
+}
+
+fn equality(a: Option<Exact>, b: Option<Exact>) -> Result<Option<bool>, String> {
+    Ok(match (a, b) {
         (Some(Exact::Algebraic(a)), Some(Exact::Algebraic(b))) => Some(a.compare_values(&b)?.equal),
         (Some(Exact::Pi(a)), Some(Exact::Pi(b))) => Some(a == b),
         (Some(Exact::Exponential(a)), Some(Exact::Exponential(b))) => Some(a == b),
         _ => None,
-    };
-    *value = Some(left);
-    *claim = Some(Claim { right, equal });
-    Ok(expr)
+    })
 }

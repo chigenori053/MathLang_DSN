@@ -242,7 +242,7 @@ fn physics(outcome: &PhysicsOutcome) -> String {
     }
 }
 
-fn complex(value: &ExactComplex) -> String {
+pub(crate) fn complex(value: &ExactComplex) -> String {
     sum(
         rational(&value.real),
         product(rational(&value.imaginary), "i".into()),
@@ -256,7 +256,7 @@ fn matrix_rows(rows: impl IntoIterator<Item = String>) -> String {
     )
 }
 
-fn matrix(value: &ComplexMatrix) -> String {
+pub(crate) fn matrix(value: &ComplexMatrix) -> String {
     matrix_rows(
         value
             .iter()

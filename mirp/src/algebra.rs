@@ -1,5 +1,8 @@
 //! DSN algebra adapters for the bounded ReasonScript arithmetic.
 mod calculus;
+pub use calculus::{
+    derivative_value, polynomial_antiderivative_value, CalculusInput, FiniteSumInput,
+};
 pub mod scientific;
 use crate::exact::ExactRational;
 use crate::intent::AlgebraExpression as Expr;

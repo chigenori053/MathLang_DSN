@@ -1,8 +1,8 @@
 use super::{
     derivative::{add, charge, depends_on_variable, div, mul, neg, pow, sub},
-    exact, number, parse_with_bindings, q, Exact, Expr, Number, Q,
+    exact, number, q, Exact, Expr, Number, Q,
 };
-use crate::algebra::{invalid, AlgebraAnswer, Bindings};
+use crate::algebra::{invalid, AlgebraAnswer};
 use num_traits::{One, ToPrimitive, Zero};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -80,8 +80,7 @@ fn rational_expr(value: &Q) -> Result<Expr, String> {
     rational(value).ok_or_else(|| invalid("integration coefficient exceeds i64"))
 }
 
-fn endpoint(text: &str, bindings: &Bindings) -> Result<(Expr, Number, Exact), String> {
-    let expr = parse_with_bindings(text, None, Some(bindings))?;
+fn endpoint(expr: Expr) -> Result<(Expr, Number, Exact), String> {
     if depends_on_variable(&expr) {
         return Err(invalid("integral limits must be closed expressions"));
     }
@@ -92,19 +91,17 @@ fn endpoint(text: &str, bindings: &Bindings) -> Result<(Expr, Number, Exact), St
 }
 
 pub(in crate::algebra) fn integrate(
-    input: &str,
+    integrand: Expr,
     variable: String,
-    bindings: &Bindings,
-    limits: Option<(&str, &str)>,
+    limits: Option<[Expr; 2]>,
 ) -> Result<(AlgebraAnswer, Value), String> {
-    let integrand = parse_with_bindings(input, Some(&variable), Some(bindings))?;
     let mut variables = Default::default();
     integrand.variables(&mut variables);
     if variables.iter().any(|name| name != &variable) {
         return Err(invalid("unbound variable in integral"));
     }
     let endpoints = limits
-        .map(|(a, b)| Ok::<_, String>([endpoint(a, bindings)?, endpoint(b, bindings)?]))
+        .map(|[a, b]| Ok::<_, String>([endpoint(a)?, endpoint(b)?]))
         .transpose()?;
     let interval = endpoints
         .as_ref()
@@ -383,6 +380,45 @@ fn elementary_primitive(expr: &Expr, input: &Expr) -> (Expr, IntegralRule) {
         }
         _ => unreachable!(),
     }
+}
+
+/// Certify the domain of a partial function over the entire closed, unordered interval.
+pub fn validate_interval_function(
+    function: &Expr,
+    variable: &str,
+    bounds: [&Expr; 2],
+) -> Result<(), String> {
+    let (Ln(argument) | Log(argument) | Tan(argument)) = function else {
+        return Err(invalid(
+            "expected logarithm or tangent for interval domain analysis",
+        ));
+    };
+    let enclose = |expr: &Expr| {
+        exact(expr, None)?
+            .ok_or_else(|| invalid("integration interval domain requires exact closed endpoints"))
+            .and_then(|value| enclosure(&value))
+    };
+    let [a, b] = [enclose(bounds[0])?, enclose(bounds[1])?];
+    let interval = [
+        a[0].clone().min(b[0].clone()),
+        a[1].clone().max(b[1].clone()),
+    ];
+    let mut names = Default::default();
+    argument.variables(&mut names);
+    if names.iter().any(|name| name != variable) {
+        return Err(invalid("integration interval domain requires a closed argument apart from the integration variable"));
+    }
+    let range = if let Some((slope, offset)) = affine(argument)? {
+        let [a, b] = interval.map(|x| &slope * x + &offset);
+        ordered(a, b)
+    } else if let Some(polynomial) = product::polynomial(argument, variable) {
+        product::range(&polynomial, interval)
+    } else {
+        return Err(invalid(
+            "cannot establish the function domain throughout the integration interval",
+        ));
+    };
+    validate_range(function, range)
 }
 
 fn validate_range(expr: &Expr, [a, b]: [Q; 2]) -> Result<(), String> {

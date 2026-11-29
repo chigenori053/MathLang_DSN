@@ -9,6 +9,7 @@ use mathlang_mirp::exact::{
     ExactComparison, ExactExpression, ExactOrdering, ExactRational, RadicalTerm,
 };
 use mathlang_mirp::native::{MathLangResult, QuadraticRoot};
+use mathlang_verification::ir::{exact_radical, Constant, MathExpr, MathType};
 
 pub(crate) fn render_algebra(answer: &AlgebraAnswer, math_output: bool) -> String {
     use crate::calculation_display::rational;
@@ -364,10 +365,7 @@ fn render_algebra_polynomial(variable: &str, coefficients: &[ExactRational; 6]) 
 }
 
 pub(crate) fn parse_solution_set(source: &str) -> Result<Vec<ExactExpression>> {
-    let mut parser = Parser {
-        source,
-        rest: source,
-    };
+    let mut parser = Parser::new(source);
     parser.expect("x")?;
     parser.expect(r"\in")?;
     let mut roots = Vec::new();
@@ -378,7 +376,7 @@ pub(crate) fn parse_solution_set(source: &str) -> Result<Vec<ExactExpression>> {
                 if roots.len() == 32 {
                     return Err(parser.error(4, "at most 32 solution entries"));
                 }
-                roots.push(parser.sum(0)?);
+                roots.push(parser.exact()?);
                 if parser.take(r"\}") {
                     break;
                 }
@@ -428,19 +426,16 @@ pub(crate) struct Interval {
 }
 
 pub(crate) fn parse_interval(source: &str) -> Result<Interval> {
-    let mut parser = Parser {
-        source,
-        rest: source,
-    };
+    let mut parser = Parser::new(source);
     parser.expect("x")?;
     parser.expect(r"\in")?;
     let open_left = parser.take("(");
     if !open_left {
         parser.expect("[")?;
     }
-    let lower = parser.sum(0)?;
+    let lower = parser.exact()?;
     parser.expect(",")?;
-    let upper = parser.sum(0)?;
+    let upper = parser.exact()?;
     let open_right = parser.take(")");
     if !open_right {
         parser.expect("]")?;
@@ -513,17 +508,56 @@ impl Comparison {
     }
 }
 
-pub(crate) fn parse_request(source: &str) -> Result<(CalculationRequest, Option<Comparison>)> {
-    let mut parser = Parser {
-        source,
-        rest: source,
-    };
+pub(crate) struct ExactInput {
+    left: MathExpr,
+    comparison: Option<(Comparison, MathExpr)>,
+}
+
+impl ExactInput {
+    pub(crate) fn math_ir(&self) -> MathExpr {
+        let Some((relation, right)) = &self.comparison else {
+            return self.left.clone();
+        };
+        let left = Box::new(self.left.clone());
+        let right = Box::new(right.clone());
+        use MathExpr::*;
+        match relation {
+            Comparison::Equal => Equality(left, right),
+            Comparison::NotEqual => LogicalNot(Box::new(Equality(left, right))),
+            Comparison::LessOrEqual => Inequality(left, right),
+            Comparison::GreaterOrEqual => Inequality(right, left),
+            Comparison::Less => LogicalNot(Box::new(Inequality(right, left))),
+            Comparison::Greater => LogicalNot(Box::new(Inequality(left, right))),
+        }
+    }
+
+    pub(crate) fn calculation(&self) -> Result<(CalculationRequest, Option<Comparison>)> {
+        let left = exact_radical(&self.left).map_err(comparison_error)?;
+        let Some((relation, right)) = &self.comparison else {
+            return Ok((
+                CalculationRequest::NormalizeExact { expression: left },
+                None,
+            ));
+        };
+        let right = exact_radical(right).map_err(comparison_error)?;
+        let request = match relation {
+            Comparison::Equal | Comparison::NotEqual => {
+                CalculationRequest::ExactEqual { left, right }
+            }
+            _ => CalculationRequest::ExactCompare { left, right },
+        };
+        Ok((request, Some(*relation)))
+    }
+}
+
+pub(crate) fn parse_exact(source: &str) -> Result<ExactInput> {
+    let mut parser = Parser::new(source);
     let left = parser.sum(0)?;
     if parser.rest.trim_start().is_empty() {
-        return Ok((
-            CalculationRequest::NormalizeExact { expression: left },
-            None,
-        ));
+        return Ok(ExactInput {
+            left,
+            comparison: None,
+        });
     }
     let relation = [
         (r"\leq", Comparison::LessOrEqual),
@@ -546,19 +580,39 @@ pub(crate) fn parse_request(source: &str) -> Result<(CalculationRequest, Option<
     if !parser.rest.trim_start().is_empty() {
         return Err(parser.error(2, "expected end of comparison"));
     }
-    let request = match relation {
-        Comparison::Equal | Comparison::NotEqual => CalculationRequest::ExactEqual { left, right },
-        _ => CalculationRequest::ExactCompare { left, right },
-    };
-    Ok((request, Some(relation)))
+    Ok(ExactInput {
+        left,
+        comparison: Some((relation, right)),
+    })
 }
 
 struct Parser<'a> {
     source: &'a str,
     rest: &'a str,
+    nodes: usize,
 }
 
 impl<'a> Parser<'a> {
+    fn new(source: &'a str) -> Self {
+        Self {
+            source,
+            rest: source,
+            nodes: 0,
+        }
+    }
+
+    fn exact(&mut self) -> Result<ExactExpression> {
+        exact_radical(&self.sum(0)?).map_err(|error| self.error(4, &error))
+    }
+
+    fn charge(&mut self) -> Result<()> {
+        self.nodes += 1;
+        if self.nodes > 512 {
+            return Err(self.error(4, "expression exceeds 512 nodes"));
+        }
+        Ok(())
+    }
+
     fn byte(&self) -> usize {
         self.source.len() - self.rest.trim_start().len() + 1
     }
@@ -604,91 +658,94 @@ impl<'a> Parser<'a> {
         Ok(digits)
     }
 
-    fn radicand(&mut self) -> Result<i64> {
-        let byte = self.byte();
-        let digits = self.braced_digits()?;
-        digits
-            .parse()
-            .ok()
-            .filter(|r| (0..=200_000_000).contains(r))
-            .ok_or_else(|| {
-                Error::new(
-                    4,
-                    format!("DSN notation at byte {byte}: radicand is out of range"),
-                )
-            })
-    }
-
-    fn sum(&mut self, depth: usize) -> Result<ExactExpression> {
+    fn sum(&mut self, depth: usize) -> Result<MathExpr> {
         if depth > 64 {
             return Err(self.error(4, "expression nesting exceeds 64 levels"));
         }
-        let mut negative = self.take("-");
+        let negative = self.take("-");
         if !negative {
             self.take("+");
         }
-        let mut terms = Vec::new();
+        let mut left = self.product(depth)?;
+        if negative {
+            left = MathExpr::Subtract(
+                Box::new(MathExpr::Constant(Constant::Zero(MathType::Real))),
+                Box::new(left),
+            );
+        }
         loop {
-            let mut product = self.atom(depth)?;
-            while self.take(r"\cdot") {
-                product = product
-                    .multiply_terms(&self.atom(depth)?)
-                    .map_err(|e| self.error(4, &e))?;
-            }
-            if negative {
-                for term in &mut product.terms {
-                    let n = &mut term.coefficient.numerator;
-                    if n.starts_with('-') {
-                        n.remove(0);
-                    } else {
-                        n.insert(0, '-');
-                    }
-                }
-            }
-            terms.extend(product.terms);
-            if terms.len() > 32 {
-                return Err(self.error(4, "at most 32 radical terms per expression"));
-            }
-            negative = self.take("-");
-            if !negative && !self.take("+") {
-                return Ok(ExactExpression { terms });
-            }
+            let operator = if self.take("+") {
+                MathExpr::Add
+            } else if self.take("-") {
+                MathExpr::Subtract
+            } else {
+                return Ok(left);
+            };
+            self.charge()?;
+            left = operator(Box::new(left), Box::new(self.product(depth)?));
         }
     }
 
-    fn group(&mut self, open: &str, close: &str, depth: usize) -> Result<ExactExpression> {
+    fn product(&mut self, depth: usize) -> Result<MathExpr> {
+        let mut left = self.power(depth)?;
+        // In exact notation, a radical can immediately follow its coefficient.
+        while self.take(r"\cdot") || self.rest.trim_start().starts_with(r"\sqrt") {
+            self.charge()?;
+            left = MathExpr::Multiply(Box::new(left), Box::new(self.power(depth)?));
+        }
+        Ok(left)
+    }
+
+    fn power(&mut self, depth: usize) -> Result<MathExpr> {
+        let atom = self.atom(depth)?;
+        if !self.take("^") {
+            return Ok(atom);
+        }
+        self.charge()?;
+        let exponent = self
+            .braced_digits()?
+            .parse::<u64>()
+            .map_err(|_| self.error(4, "exponent is out of range"))?;
+        Ok(MathExpr::Power(
+            Box::new(atom),
+            Box::new(MathExpr::Constant(Constant::Natural(exponent))),
+        ))
+    }
+
+    fn group(&mut self, open: &str, close: &str, depth: usize) -> Result<MathExpr> {
         self.expect(open)?;
         let expression = self.sum(depth + 1)?;
         self.expect(close)?;
         Ok(expression)
     }
 
-    fn atom(&mut self, depth: usize) -> Result<ExactExpression> {
+    fn atom(&mut self, depth: usize) -> Result<MathExpr> {
+        self.charge()?;
         if self.take(r"\frac") {
-            let mut numerator = self.group("{", "}", depth)?;
+            let numerator = self.group("{", "}", depth)?;
             let denominator = self.group("{", "}", depth)?;
-            numerator
-                .divide_by_constant(&denominator)
-                .map_err(|e| self.error(4, &e))?;
-            return Ok(numerator);
+            return Ok(MathExpr::Divide(Box::new(numerator), Box::new(denominator)));
         }
         if self.rest.trim_start().starts_with('(') {
             return self.group("(", ")", depth);
         }
-        let (numerator, radicand) = if self.take(r"\sqrt") {
-            ("1", self.radicand()?)
-        } else {
-            (self.digits()?, 1)
-        };
-        Ok(ExactExpression {
-            terms: vec![RadicalTerm {
-                coefficient: ExactRational {
-                    numerator: numerator.into(),
-                    denominator: "1".into(),
-                },
-                radicand,
-            }],
-        })
+        if self.take(r"\sqrt") {
+            self.expect("{")?;
+            let negative = self.take("-");
+            let digits = self.digits()?;
+            self.expect("}")?;
+            let value = if negative {
+                format!("-{digits}")
+            } else {
+                digits.to_owned()
+            };
+            return Ok(MathExpr::Sqrt(Box::new(MathExpr::Constant(
+                Constant::RealInteger(value),
+            ))));
+        }
+        Ok(MathExpr::Constant(Constant::RealInteger(
+            self.digits()?.into(),
+        )))
     }
 }
 

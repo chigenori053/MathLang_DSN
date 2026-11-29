@@ -34,6 +34,17 @@ fn request(p: &Path) -> Result<Request> {
 fn dsn_request(p: &Path) -> Result<Request> {
     let bytes = fs::read(p).map_err(|e| Error::new(8, e))?;
     let source = std::str::from_utf8(&bytes).map_err(|e| Error::new(2, e))?;
+    if source.trim_start().starts_with(r"\int")
+        && mathlang_mirp::algebra::CalculusInput::parse(source)
+            .is_ok_and(|input| input.is_antiderivative())
+    {
+        if source.len() > 8192 {
+            return Err(Error::new(6, "DSN proposition exceeds 8192 bytes"));
+        }
+        let mut computed = json!({"result": {}});
+        run_algebra(source, false, true, &mut computed)?;
+        return decode(computed["result"]["proof_request"].take());
+    }
     Ok(Request {
         obligation: formula_input::obligation(source)?,
         recipe: lean::Recipe::Auto,
@@ -135,7 +146,66 @@ fn resource_error(message: String) -> Error {
     Error::new(code, message)
 }
 
-fn run_algebra(source: &str, math_output: bool, e: &mut Value) -> Result<()> {
+fn run_matrix_ir(source: &str, e: &mut Value) -> Result<()> {
+    if source.len() > 8192 {
+        return Err(Error::new(6, "DSN expression exceeds 8192 bytes"));
+    }
+    let expression = if source.contains('=') {
+        formula_input::obligation(source)?.goal
+    } else {
+        crate::matrix_input::term(source)?
+    };
+    let ty = ir::Context::default()
+        .infer(&expression)
+        .map_err(|e| Error::new(3, e))?;
+    e["result"] = json!({
+        "math_ir": {"expression": &expression, "type": ty},
+        "verification": {"status": "SYMBOLIC"},
+        "dsn_notation": formula_display::render(&expression)
+    });
+    Ok(())
+}
+
+fn density_trace_request(e: &mut Value) -> Result<()> {
+    use mathlang_mirp::quantum::{QuantumOutcome, QuantumState};
+    let answer: CalculationAnswer =
+        serde_json::from_value(e["result"]["answer"].clone()).map_err(|e| Error::new(9, e))?;
+    let entries = match answer {
+        CalculationAnswer::Quantum { result } => match result.outcome {
+            QuantumOutcome::DensityMatrix { state, .. }
+            | QuantumOutcome::Mix { state, .. }
+            | QuantumOutcome::Unitary {
+                state: QuantumState::Mixed(state),
+                ..
+            } => Some(state.entries),
+            _ => None,
+        },
+        _ => None,
+    }
+    .ok_or_else(|| Error::new(4, "--emit-ir for JSON requires a calculated density matrix"))?;
+    // Lean derives the trace from these entries. The calculation's reported trace is not a premise.
+    let goal = ir::MathExpr::eq(
+        ir::MathExpr::Trace(Box::new(ir::MathExpr::Constant(
+            ir::Constant::MatrixLiteral(entries),
+        ))),
+        ir::MathExpr::Constant(ir::Constant::One(ir::MathType::Complex)),
+    );
+    let obligation = formula_input::from_goal(goal);
+    validate(&obligation)?;
+    e["result"]["math_ir"] =
+        json!({"expression": &obligation.goal, "type": ir::MathType::Proposition});
+    e["result"]["proof_request"] = json!(Request {
+        obligation,
+        recipe: lean::Recipe::Auto,
+        refutation: false,
+    });
+    Ok(())
+}
+
+fn run_algebra(source: &str, math_output: bool, emit_ir: bool, e: &mut Value) -> Result<()> {
+    if emit_ir && crate::matrix_input::uses_matrix_notation(source, &BTreeMap::new()) {
+        return run_matrix_ir(source, e);
+    }
     let mut child = Process::new(std::env::current_exe().map_err(|e| Error::new(5, e))?);
     child.arg("__algebra-worker");
     let output = crate::process::capture_with_input(
@@ -156,17 +226,106 @@ fn run_algebra(source: &str, math_output: bool, e: &mut Value) -> Result<()> {
         if let Some(equal) = result.claim.as_ref().and_then(|claim| claim.equal) {
             e["result"]["relation_holds"] = json!(equal);
         }
+        if emit_ir {
+            if result.name.is_some() {
+                return Err(Error::new(
+                    4,
+                    "--emit-ir supports scientific expressions and equalities",
+                ));
+            }
+            let expression = ir::from_scientific(&result.expression);
+            let expression = match &result.claim {
+                Some(claim) => ir::MathExpr::eq(expression, ir::from_scientific(&claim.right)),
+                None => expression,
+            };
+            let mut context = ir::Context::default();
+            if let Some(variable) = &result.variable {
+                context
+                    .variables
+                    .insert(variable.clone(), ir::MathType::Real);
+            }
+            let ty = context.infer(&expression).map_err(|e| Error::new(3, e))?;
+            e["result"]["math_ir"] = json!({"expression": expression, "type": ty});
+            if !context.variables.is_empty() {
+                e["result"]["math_ir"]["context"] = json!(context);
+            }
+        }
+    } else if e["result"]["trace"]["operation"] == "SUM" {
+        if let Some(holds) = e["result"]["trace"]["relation_holds"].as_bool() {
+            e["result"]["relation_holds"] = json!(holds);
+        }
+        if emit_ir {
+            let expression = formula_input::finite_sum(source, &BTreeMap::new())?;
+            let ty = ir::Context::default()
+                .infer(&expression)
+                .map_err(|e| Error::new(3, e))?;
+            e["result"]["math_ir"] = json!({"expression": expression, "type": ty});
+        }
+    } else if matches!(
+        e["result"]["trace"]["operation"].as_str(),
+        Some("DIFFERENTIATE" | "DEFINITE_INTEGRAL")
+    ) {
+        if let Some(holds) = e["result"]["trace"]["relation_holds"].as_bool() {
+            e["result"]["relation_holds"] = json!(holds);
+        }
+        if emit_ir {
+            let slope = if e["result"]["trace"]["operation"] == "DIFFERENTIATE" {
+                mathlang_mirp::algebra::derivative_value(&answer).map_err(|e| Error::new(4, e))?
+            } else {
+                None
+            };
+            let expression = formula_input::calculus(source, slope)?;
+            let ty = ir::Context::default()
+                .infer(&expression)
+                .map_err(|e| Error::new(3, e))?;
+            e["result"]["math_ir"] = json!({"expression": expression, "type": ty});
+        }
+    } else if emit_ir && e["result"]["trace"]["operation"] == "ANTIDERIVATIVE" {
+        let obligation = formula_input::antiderivative(source, &answer)?;
+        e["result"]["math_ir"] =
+            json!({"expression": &obligation.goal, "type": ir::MathType::Proposition});
+        e["result"]["proof_request"] = json!(Request {
+            obligation,
+            recipe: lean::Recipe::Antiderivative,
+            refutation: false,
+        });
+    } else if emit_ir {
+        return Err(Error::new(
+            4,
+            "--emit-ir supports finite sums, first derivatives, integrals and scientific expressions",
+        ));
     }
     e["result"]["dsn_notation"] = json!(notation::render_algebra(&answer, math_output));
     Ok(())
 }
 
-pub(crate) fn compute_dsn(source: &str, e: &mut Value) -> Result<()> {
-    if uses_scientific(source) {
-        return run_algebra(source, true, e);
+pub(crate) fn compute_dsn(source: &str, emit_ir: bool, e: &mut Value) -> Result<()> {
+    if emit_ir && crate::matrix_input::uses_matrix_notation(source, &BTreeMap::new()) {
+        return run_matrix_ir(source, e);
     }
-    let (request, relation) = notation::parse_request(source)?;
-    run_compute(request, relation, true, e)
+    if [r"\sum", r"\frac{d}", r"\int"]
+        .iter()
+        .any(|prefix| source.trim_start().starts_with(prefix))
+        || uses_scientific(source)
+    {
+        return run_algebra(source, true, emit_ir, e);
+    }
+    let parsed = notation::parse_exact(source)?;
+    let (request, relation) = parsed.calculation()?;
+    let math_ir = if emit_ir {
+        let expression = parsed.math_ir();
+        let ty = ir::Context::default()
+            .infer(&expression)
+            .map_err(|e| Error::new(3, e))?;
+        Some(json!({"expression": expression, "type": ty}))
+    } else {
+        None
+    };
+    run_compute(request, relation, true, e)?;
+    if let Some(math_ir) = math_ir {
+        e["result"]["math_ir"] = math_ir;
+    }
+    Ok(())
 }
 
 fn run_compute(
@@ -328,7 +487,7 @@ pub fn execute(cli: &Cli, config: &Config, format: Format, e: &mut Value) -> Res
                         "solution-set and interval flags require a quadratic equation",
                     ));
                 }
-                return run_algebra(problem, format.math(), e);
+                return run_algebra(problem, format.math(), false, e);
             }
             if !dsn && (check_solutions.is_some() || within.is_some()) {
                 return Err(Error::new(
@@ -404,7 +563,10 @@ pub fn execute(cli: &Cli, config: &Config, format: Format, e: &mut Value) -> Res
                 e["result"]["dsn_notation"] = json!(text);
             }
         }
-        Command::Algebra { expression } => run_algebra(expression, format.math(), e)?,
+        Command::Algebra {
+            expression,
+            emit_ir,
+        } => run_algebra(expression, format.math(), *emit_ir, e)?,
         Command::Numerical { input } => {
             let request: mathlang_verification::numerical::Request = read(input)?;
             request.validate().map_err(|e| Error::new(4, e))?;
@@ -426,13 +588,14 @@ pub fn execute(cli: &Cli, config: &Config, format: Format, e: &mut Value) -> Res
             input,
             input_notation,
             dsn_output,
+            emit_ir,
         } => {
             let (request, relation): (CalculationRequest, _) = match input_notation {
                 InputNotation::Json => (read(input)?, None),
                 InputNotation::Dsn => {
                     let bytes = fs::read(input).map_err(|e| Error::new(8, e))?;
                     let source = std::str::from_utf8(&bytes).map_err(|e| Error::new(2, e))?;
-                    return compute_dsn(source, e);
+                    return compute_dsn(source, *emit_ir, e);
                 }
             };
             run_compute(
@@ -441,6 +604,9 @@ pub fn execute(cli: &Cli, config: &Config, format: Format, e: &mut Value) -> Res
                 *dsn_output || *input_notation == InputNotation::Dsn || format.math(),
                 e,
             )?;
+            if *emit_ir {
+                density_trace_request(e)?;
+            }
         }
         Command::Knowledge { action } => match action {
             KnowledgeAction::Update { .. } => {

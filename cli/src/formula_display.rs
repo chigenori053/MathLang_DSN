@@ -13,6 +13,35 @@ pub(crate) fn render(expr: &MathExpr) -> String {
         Multiply(a, b) => binary(a, r"\cdot", b),
         Divide(a, b) => format!(r"\frac{{{}}}{{{}}}", render(a), render(b)),
         Power(a, b) => format!("({})^{{{}}}", render(a), render(b)),
+        IntToRational(a) => render(a),
+        FiniteSum(index, lower, upper, body) => format!(
+            r"\sum_{{{}={}}}^{{{}}}{{{}}}",
+            identifier(index),
+            render(lower),
+            render(upper),
+            render(body)
+        ),
+        DerivativeClaim(variable, function, derivative) => format!(
+            r"\frac{{d}}{{d{}}}{{{}}} = {}",
+            identifier(variable),
+            render(function),
+            render(derivative)
+        ),
+        IntervalIntegral(variable, lower, upper, body) => format!(
+            r"\int_{{{}}}^{{{}}}{{{}}}\,d{}",
+            render(lower),
+            render(upper),
+            render(body),
+            identifier(variable)
+        ),
+        RealPower(a, b) => format!("({})^{{{}}}", render(a), render(b)),
+        Sin(a) => format!(r"\sin({})", render(a)),
+        Cos(a) => format!(r"\cos({})", render(a)),
+        Tan(a) => format!(r"\tan({})", render(a)),
+        Exp(a) => format!(r"\exp({})", render(a)),
+        Ln(a) => format!(r"\ln({})", render(a)),
+        Log10(a) => format!(r"\log({})", render(a)),
+        Sqrt(a) => format!(r"\sqrt{{{}}}", render(a)),
         Conjugate(a) => format!(r"\overline{{{}}}", render(a)),
         Norm(a) => format!(r"\|{}\|", render(a)),
         InnerProduct(a, b) => format!(r"\langle {}, {} \rangle", render(a), render(b)),
@@ -89,6 +118,19 @@ fn constant(value: &Constant) -> String {
             r"\mathrm{false}"
         }
         .into(),
+        Constant::Pi => r"\pi".into(),
+        Constant::Euler => r"\mathrm{e}".into(),
+        Constant::ComplexLiteral(value) => crate::calculation_display::complex(value),
+        Constant::VectorLiteral(values) => format!(
+            r"\begin{{pmatrix}}{}\end{{pmatrix}}",
+            values
+                .iter()
+                .map(crate::calculation_display::complex)
+                .collect::<Vec<_>>()
+                .join(r" \\ ")
+        ),
+        Constant::MatrixLiteral(rows) => crate::calculation_display::matrix(rows),
+        Constant::RealInteger(n) => n.clone(),
         Constant::Natural(n) => n.to_string(),
         Constant::Integer(n) => n.to_string(),
         Constant::Rational(n, d) => format!(r"\frac{{{n}}}{{{d}}}"),

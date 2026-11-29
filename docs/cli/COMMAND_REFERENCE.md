@@ -81,7 +81,7 @@ mathlang algebra 'f(x)=\sin(x); f(\frac{\pi}{6})' --format graph --output sine.h
 mathlang algebra 'tan(x)' --format graph --output tangent.html
 ```
 
-- 三角関数は `sin(...)`、`cos(...)`、`tan(...)` または `\sin(...)`、`\cos(...)`、`\tan(...)` で入力する。角度はラジアン。円周率は `π`、`pi`、`\pi`、自然対数の底は `e`、`ℯ`、`\mathrm{e}` で入力できる。`e^{2} \mid e=2` や多項式の仮引数などで名前を明示的に束縛した場合は変数として扱う。
+- 三角関数は `sin(...)`、`cos(...)`、`tan(...)` または `\sin(...)`、`\cos(...)`、`\tan(...)` で入力する。角度はラジアン。`sin²x` と `cos²x` は関数値の二乗を表す。円周率は `π`、`pi`、`\pi`、自然対数の底は `e`、`ℯ`、`\mathrm{e}` で入力できる。`e^{2} \mid e=2` や多項式の仮引数などで名前を明示的に束縛した場合は変数として扱う。
 - 厳密評価は `0`、`π/6`、`π/4`、`π/3`、`π/2` と周期・対称性で結び付く角を、有理数と平方根の有限和に変換する。`tan` の極に当たることが厳密に分かる角度は未定義として扱う。対応する厳密値が得られない数値式には `\approx` を付け、近似値だけでは等式の真偽を確定しない。JSON では `verification.status` と、確定した場合の `relation_holds` を確認できる。
 - ワークベンチの「関数・微積分」では自由変数1個のグラフを描画し、評価を指定した場合は計算済みの点を示す。「数値式の計算・比較」では閉じた式や等式を評価する。`compute --input-notation dsn` で同じ数値式をファイルから読める。
 
@@ -97,6 +97,23 @@ mathlang algebra 'f(x)=ln(x); f(e)' --format graph --output logarithm.html
 ```
 
 `exp(0)=1`、`exp(1)=e`、`ln(e^{3/2})=3/2`、`log(1/100)=-2` などは厳密に評価する。`ln(2)` や `exp(2)` などは近似値を表示する。ワークベンチの「対数関数」入力例では、自然対数のグラフと厳密な評価点 `(e, 1)` を表示する。
+
+### 科学関数を型付きIRとLeanで使う
+
+```sh
+printf '%s\n' 'ln(e)=1' > log-e.dsn
+printf '%s\n' '\forall x : \mathbb{R}, {sin²x+cos²x=1}' > trig.dsn
+mathlang compute log-e.dsn --input-notation dsn --emit-ir --format json
+mathlang algebra 'ln(e)=1' --emit-ir --format json
+mathlang verify log-e.dsn --input-notation dsn --output log-e-evidence --format json
+mathlang verify trig.dsn --input-notation dsn --output trig-evidence --format json
+```
+
+`--emit-ir` は科学関数の式や等式に `result.math_ir` を追加する。計算時に使った構文木から型付きIRを作り、証明用DSNの比較式にも同じパーサーを使う。変数を含む証明では量化と型を明示する。
+
+`ln` と `log` の引数、実数冪の底は正であることが必要。自然数リテラルを指数とする冪には正の底の条件を課さない。`tan` には余弦が非零であることが必要。計算で条件を厳密に確かめられない式は、証明命題の中で `0<x` や `cos(x)\ne 0` のように仮定を明示する。近似しか得られない数値等式の計算判定は `UNKNOWN` を維持する。
+
+`proof plan --knowledge mirp/knowledge/usm_math_v0_1_1/catalogue/scientific_ir_views.json` で三角恒等式と `ln(exp(x))=x` の型付き検索ビューを使える。検索結果は証明候補として表示する。
 
 ## 三角関数・指数関数・対数関数の微分
 
@@ -235,6 +252,60 @@ mathlang verify goal.dsn --input-notation dsn --output ./evidence/dsn-goal --for
 - **量化式**。`\forall x : \mathbb{Z}, P`、`\exists x \in \mathbb{Q}, P` の形で、束縛変数と型を宣言する。型は `\mathbb{N}`、`\mathbb{Z}`、`\mathbb{Q}`、`\mathbb{R}`、`\mathbb{C}`。型を省略した変数、自由変数、同じ有効範囲での名前の再宣言は入力エラーになる。
 - **範囲と型**。本体を `{P}` で囲むと閉じ括弧で束縛が終わる。囲まない場合は命題全体または外側のグループの末尾まで有効。`\neg`、`\land`、`\lor`、`\implies` の順に結合が強い。比較には `=`、`\ne`、`<`、`>`、`\le`、`\ge` を使う。比較内の変数は同じ型を持ち、乗除算や順序、ゼロ除算の前提は既存の MathIR の規則に従う。`\mathbb{N}` の減算は0で下限を取る。
 - **検証**。型検査を通った命題は `proof plan` の `result.obligation` と `result.lean_statement` に入る。`verify` は既存の Lean 検証と証拠保存を実行し、証明結果は既存の `formal_status` に従う。
+
+### 有限総和を型付きIRとLeanで使う
+
+```sh
+printf '%s\n' '\sum_{i=1}^{4}{i^{2}}=30' > sum.dsn
+mathlang compute sum.dsn --input-notation dsn --emit-ir --format json
+mathlang algebra '\sum_{i=-2}^{1}{i^{2}}' --emit-ir --format json
+mathlang verify sum.dsn --input-notation dsn --output sum-evidence --format json
+```
+
+総和の等式には、厳密比較の結果 `relation_holds` を返す。証明用IRでは整数の閉区間 `Finset.Icc` 上の有理数和として扱う。添字は被加数だけで束縛され、上下限や等式の右辺には及ばない。外側で量化された整数は上下限に使える。計算実行には上下限と被加数の外側の変数を定数に束縛する必要があり、4096項が上限となる。Knowledge検索では添字名を変更しても同じ式に一致する。
+
+### 一階微分・定積分を型付きIRとLeanで使う
+
+```sh
+printf '%s\n' '\frac{d}{dx}{sin(x)}=cos(x)' > derivative.dsn
+printf '%s\n' '\int_{0}^{\pi}{sin(x)}\,dx=2' > integral.dsn
+mathlang compute integral.dsn --input-notation dsn --emit-ir --format json
+mathlang algebra '\frac{d}{dx}{sin(x)}' --emit-ir --format json
+mathlang verify derivative.dsn --input-notation dsn --output derivative-evidence --format json
+mathlang verify integral.dsn --input-notation dsn --output integral-evidence --format json
+```
+
+微分等式は各実数点での `HasDerivAt`、定積分は向き付きの `intervalIntegral` に変換する。等号なしの微分計算からは、求めた導関数を使った証明候補を出力できる。等式の計算で厳密比較が成立しないときは `UNKNOWN` となる。計算結果とは別に、形式証明の成否を `verify` の `formal_status` に記録する。
+
+積分の上下限は積分変数のスコープ外で、入れ替えると符号が反転する。区間内の `tan` の極や対数の非正引数は、端点を逆順にしても拒否する。部分関数の定義域の検査には、閉じた厳密端点と区間内の値域の有理数による包含を使う。
+
+### 計算した原始関数をLeanで検証する
+
+```sh
+printf '%s\n' '\int{x e^{x²}}\,dx' > substitution.dsn
+printf '%s\n' '\int{x e^x}\,dx' > parts.dsn
+mathlang compute substitution.dsn --input-notation dsn --emit-ir --format json
+mathlang verify substitution.dsn --input-notation dsn --output substitution-evidence --format json
+mathlang verify parts.dsn --input-notation dsn --output parts-evidence --format json
+```
+
+不定積分を `--emit-ir` で計算すると、構造化された原始関数 `F` と被積分関数 `f` から `F'=f` の `DerivativeClaim` を作る。`result.proof_request` を単独のJSONに保存し、`mathlang verify FILE` に渡しても同じ証明義務を検証できる。Leanでは原始関数の構文から微分則を組み立て、導関数が元の被積分関数に等しいことを検査する。
+
+対象は両方の式について全実数上で定義域を確認できる原始関数。自動証明は多項式、指数関数、正弦・余弦と、それらの加減乗算・定数による除算を扱う。対数や正接などの式で定義域を確認できない場合は、証明要求の生成を拒否する。積分定数の表示は従来どおりで、証明要求には計算で得た原始関数を使う。
+
+### ベクトル・行列・トレースを型付きIRで使う
+
+```sh
+mathlang algebra '\begin{pmatrix}1+i \\ -2\end{pmatrix}' --emit-ir --format json
+mathlang algebra '\begin{bmatrix}1 & i \\ 0 & 2\end{bmatrix}^{\dagger}' --emit-ir --format json
+printf '%s\n' '\forall A : \mathbb{C}^{2\times3}, \forall B : \mathbb{C}^{3\times2}, {Tr((A\cdot B)^{\dagger})=Tr((A\cdot B)^{\dagger})}' > matrix.dsn
+mathlang proof plan matrix.dsn --input-notation dsn --format json
+mathlang compute mirp/fixtures/calculation/quantum_density_matrix.json --emit-ir --format json
+```
+
+`\mathbb{C}^{n}` は次元付きベクトル、`\mathbb{C}^{m\times n}` は行列の型宣言。寸法には正の整数、または既に量化した自然数を使う。リテラルは複素有理成分の一列 `pmatrix` と長方形 `bmatrix` を受け付ける。成分には整数・分数・`1+i` のような複素数を使える。各辺は最大32。行列積は `\cdot` または `*`、共役転置は `^{\dagger}` または `†`、トレースは `Tr(...)` または `\operatorname{Tr}(...)` で入力できる。型検査は行列積の内側の次元の一致と、トレース対象が正方行列であることを確認する。
+
+JSONの量子計算が密度行列を返すとき、`--emit-ir` はその成分を含む `Tr(ρ)=1` の証明要求を `result.proof_request` に追加する。このオブジェクトを単独のJSONに保存し、`mathlang verify FILE` に渡せばLeanで検証できる。証明義務には具体的な行列成分を保存し、Leanが対角成分からトレースを計算する。
 
 ## pipeline：DSN経路 → Lean
 

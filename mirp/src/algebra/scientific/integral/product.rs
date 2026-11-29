@@ -11,7 +11,7 @@ use num_traits::{ToPrimitive, Zero};
 use Expr::*;
 type Polynomial = [Q; 6];
 
-fn polynomial(expr: &Expr, variable: &str) -> Option<Polynomial> {
+pub(super) fn polynomial(expr: &Expr, variable: &str) -> Option<Polynomial> {
     fn convert(expr: &Expr) -> Option<PolynomialExpr> {
         use PolynomialExpr as P;
         let boxed = |expr| Some(Box::new(convert(expr)?));
@@ -100,7 +100,7 @@ fn proportional(polynomial: &Polynomial, derivative: &Polynomial) -> Option<Q> {
 }
 
 // Bound each monomial over the closed interval before combining the terms.
-fn range(coefficients: &Polynomial, [a, b]: [Q; 2]) -> [Q; 2] {
+pub(super) fn range(coefficients: &Polynomial, [a, b]: [Q; 2]) -> [Q; 2] {
     let mut result = [Q::zero(), Q::zero()];
     for (i, q) in coefficients
         .iter()

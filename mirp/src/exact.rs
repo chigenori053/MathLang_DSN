@@ -63,6 +63,11 @@ impl ExactRational {
         }
         Ok(Q::new(n, d))
     }
+    /// Normalize an exact value at the same precision limit as calculation results.
+    pub fn normalized(&self) -> Result<Self, String> {
+        self.read(OUTPUT_DIGITS).map(|value| Self::from(&value))
+    }
+
     pub(crate) fn canonical(&self) -> Result<Q, String> {
         let q = self.read(OUTPUT_DIGITS).map_err(|_| bad_output())?;
         if Self::from(&q) != *self {
@@ -285,7 +290,8 @@ fn fractions(values: &[Q]) -> Vec<ExactRational> {
     values.iter().map(ExactRational::from).collect()
 }
 
-pub(crate) fn radical_factors(n: i64) -> (i64, i64) {
+/// Factor a nonnegative radicand as `outside² * inside`.
+pub fn radical_factors(n: i64) -> (i64, i64) {
     if n == 0 {
         return (0, 1);
     }

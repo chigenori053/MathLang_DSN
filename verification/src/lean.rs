@@ -1,7 +1,11 @@
 //! Only a closed proof recipe is emitted. Arbitrary Lean commands are never accepted.
 use crate::{ir::*, proof::*};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::Path, process::Command};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    process::Command,
+};
 pub const TRANSLATION_VERSION: &str = "mathir-lean/0.1";
 pub const MATHLIB_REVISION: &str = "56a005855ea17e0b0958f73ec801ae140b0a1679";
 pub const LEAN_VERSION: &str = "4.35.0";
@@ -62,6 +66,7 @@ impl KnowledgeProof {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Recipe {
     Auto,
+    Antiderivative,
     Reflexivity,
     UnitaryNorm,
     ArbitraryNormCounterexample,
@@ -120,6 +125,22 @@ pub fn translate_type(t: &MathType) -> Result<String, String> {
         _ => return Err("unsupported type/undefined predicate signature".into()),
     })
 }
+fn complex_literal(value: &mathlang_mirp::quantum::ExactComplex) -> String {
+    let rational = |value: &mathlang_mirp::exact::ExactRational| {
+        let n = format!("({} : ℝ)", value.numerator);
+        if value.denominator == "1" {
+            n
+        } else {
+            format!("({n} / ({} : ℝ))", value.denominator)
+        }
+    };
+    format!(
+        "(Complex.mk {} {})",
+        rational(&value.real),
+        rational(&value.imaginary)
+    )
+}
+
 fn emit(e: &MathExpr, c: &Context) -> Result<String, String> {
     use MathExpr::*;
     let bin = |a: &MathExpr, op: &str, b: &MathExpr| {
@@ -131,6 +152,32 @@ fn emit(e: &MathExpr, c: &Context) -> Result<String, String> {
             use crate::ir::Constant as C;
             match k {
                 C::Bool(b) => b.to_string(),
+                C::Pi => "Real.pi".into(),
+                C::Euler => "(Real.exp (1 : ℝ))".into(),
+                C::ComplexLiteral(value) => complex_literal(value),
+                C::VectorLiteral(values) => {
+                    format!(
+                        "![{}]",
+                        values
+                            .iter()
+                            .map(complex_literal)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                }
+                C::MatrixLiteral(rows) => {
+                    let rows = rows
+                        .iter()
+                        .map(|row| {
+                            row.iter()
+                                .map(complex_literal)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        })
+                        .collect::<Vec<_>>();
+                    format!("!![{}]", rows.join("; "))
+                }
+                C::RealInteger(n) => format!("({n} : ℝ)"),
                 C::Natural(n) => format!("({n} : ℕ)"),
                 C::Integer(n) => format!("({n} : ℤ)"),
                 C::Rational(n, d) => format!("(({n} : ℚ) / ({d} : ℚ))"),
@@ -149,6 +196,50 @@ fn emit(e: &MathExpr, c: &Context) -> Result<String, String> {
         },
         Divide(a, b) => bin(a, "/", b)?,
         Power(a, b) => bin(a, "^", b)?,
+        IntToRational(a) => format!("(↑{} : ℚ)", emit(a, c)?),
+        FiniteSum(index, lower, upper, body) => {
+            let mut inner = c.clone();
+            inner.variables.insert(index.clone(), MathType::Int);
+            format!(
+                "(Finset.sum (Finset.Icc {} {}) (fun (v_{index} : ℤ) => {}))",
+                emit(lower, c)?,
+                emit(upper, c)?,
+                emit(body, &inner)?
+            )
+        }
+        DerivativeClaim(variable, function, derivative) => {
+            let mut inner = c.clone();
+            inner.variables.insert(variable.clone(), MathType::Real);
+            format!(
+                "(∀ (v_{variable} : ℝ), HasDerivAt (fun (v_{variable} : ℝ) => {}) {} v_{variable})",
+                emit(function, &inner)?,
+                emit(derivative, &inner)?
+            )
+        }
+        IntervalIntegral(variable, lower, upper, body) => {
+            let mut inner = c.clone();
+            inner.variables.insert(variable.clone(), MathType::Real);
+            format!(
+                "(intervalIntegral (fun (v_{variable} : ℝ) => {}) {} {} MeasureTheory.volume)",
+                emit(body, &inner)?,
+                emit(lower, c)?,
+                emit(upper, c)?
+            )
+        }
+        RealPower(a, b) => format!("(Real.rpow {} {})", emit(a, c)?, emit(b, c)?),
+        Sin(a) | Cos(a) | Tan(a) | Exp(a) | Ln(a) | Log10(a) => {
+            let name = match e {
+                Sin(_) => "Real.sin",
+                Cos(_) => "Real.cos",
+                Tan(_) => "Real.tan",
+                Exp(_) => "Real.exp",
+                Ln(_) => "Real.log",
+                Log10(_) => "Real.logb (10 : ℝ)",
+                _ => unreachable!(),
+            };
+            format!("({name} {})", emit(a, c)?)
+        }
+        Sqrt(a) => format!("(Real.sqrt {})", emit(a, c)?),
         Conjugate(a) => format!("(star {})", emit(a, c)?),
         Norm(a) => format!("‖{}‖", emit(a, c)?),
         InnerProduct(a, b) => format!("(inner ℂ {} {})", emit(a, c)?, emit(b, c)?),
@@ -282,6 +373,128 @@ pub fn statement(o: &ProofObligation, refutation: bool) -> Result<String, String
     }
     Ok(goal)
 }
+fn contains_ir_node(
+    value: &serde_json::Value,
+    matches: &impl Fn(&str, &serde_json::Value) -> bool,
+) -> bool {
+    match value {
+        serde_json::Value::Object(fields) => fields
+            .iter()
+            .any(|(key, value)| matches(key, value) || contains_ir_node(value, matches)),
+        serde_json::Value::Array(items) => items.iter().any(|item| contains_ir_node(item, matches)),
+        _ => false,
+    }
+}
+
+fn radical_radicands(goal: &MathExpr) -> Result<Option<BTreeSet<u32>>, String> {
+    fn collect(v: &serde_json::Value, radicands: &mut Option<BTreeSet<u32>>) {
+        match v {
+            serde_json::Value::Object(fields) => {
+                if let Some(arg) = fields.get("Sqrt") {
+                    let radicands = radicands.get_or_insert_with(BTreeSet::new);
+                    if let Some(n) = arg["Constant"]["RealInteger"]
+                        .as_str()
+                        .and_then(|n| n.parse().ok())
+                        .filter(|n| (2..=200_000_000).contains(n))
+                    {
+                        radicands.insert(n);
+                    }
+                }
+                for value in fields.values() {
+                    collect(value, radicands);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    collect(item, radicands);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut radicands = None;
+    collect(
+        &serde_json::to_value(goal).map_err(|e| e.to_string())?,
+        &mut radicands,
+    );
+    Ok(radicands)
+}
+
+fn radical_rewrites(radicands: BTreeSet<u32>) -> String {
+    let rewrites = radicands
+        .into_iter()
+        .filter_map(|n| {
+            let (factor, remainder) = mathlang_mirp::exact::radical_factors(i64::from(n));
+            (factor > 1).then(|| {
+                format!(
+            "show Real.sqrt ({n} : ℝ) = ({factor} : ℝ) * Real.sqrt {remainder} from by\n    \
+             rw [show ({n} : ℝ) = ({factor} : ℝ)^2 * {remainder} by norm_num, \
+             Real.sqrt_mul (by norm_num), Real.sqrt_sq (by norm_num)]"
+        )
+            })
+        })
+        .collect::<Vec<_>>();
+    if rewrites.is_empty() {
+        String::new()
+    } else {
+        format!("simp only [{}] <;> ", rewrites.join(",\n    "))
+    }
+}
+
+// Build a kernel-checked derivative of the calculated function independently of its proposed slope.
+fn antiderivative_proof(o: &ProofObligation, syntax: &serde_json::Value) -> Result<String, String> {
+    use MathExpr::*;
+    let DerivativeClaim(variable, function, _) = &o.goal else {
+        return Err("antiderivative proof requires a derivative claim".into());
+    };
+    if !o.context.variables.is_empty() || !o.context.assumptions.is_empty() {
+        return Err("antiderivative proof requires a closed derivative claim".into());
+    }
+    fn derive(expr: &MathExpr, variable: &str, context: &Context) -> Result<String, String> {
+        let recurse = |child| derive(child, variable, context);
+        let binary =
+            |a, b, rule| Ok::<_, String>(format!("({}.{} {})", recurse(a)?, rule, recurse(b)?));
+        if Context::default().infer(expr) == Ok(MathType::Real) {
+            return Ok(format!(
+                "(hasDerivAt_const v_{variable} {})",
+                emit(expr, context)?
+            ));
+        }
+        match expr {
+            Variable(name) if name == variable => Ok(format!("(hasDerivAt_id' v_{variable})")),
+            Add(a, b) => binary(a, b, "fun_add"),
+            Subtract(a, b) => binary(a, b, "fun_sub"),
+            Multiply(a, b) => binary(a, b, "fun_mul"),
+            Divide(a, b) if Context::default().infer(b) == Ok(MathType::Real) => {
+                Ok(format!("({}.div_const {})", recurse(a)?, emit(b, context)?))
+            }
+            Power(a, b) if Context::default().infer(b) == Ok(MathType::Nat) => {
+                Ok(format!("({}.fun_pow {})", recurse(a)?, emit(b, context)?))
+            }
+            Exp(a) => Ok(format!("({}.exp)", recurse(a)?)),
+            Sin(a) => Ok(format!("({}.sin)", recurse(a)?)),
+            Cos(a) => Ok(format!("({}.cos)", recurse(a)?)),
+            RealPower(a, b) if matches!(&**a, Constant(crate::ir::Constant::Euler)) => {
+                Ok(format!("({}.exp)", recurse(b)?))
+            }
+            _ => Err("unsupported antiderivative proof rule".into()),
+        }
+    }
+    let mut context = Context::default();
+    context.variables.insert(variable.clone(), MathType::Real);
+    let proof = derive(function, variable, &context)?;
+    let rewrite_e = if contains_ir_node(syntax, &|key, args| {
+        key == "RealPower" && args[0]["Constant"].as_str() == Some("Euler")
+    }) {
+        "  simp only [show ∀ t : ℝ, Real.rpow (Real.exp 1) t = Real.exp t from Real.exp_one_rpow]\n"
+    } else {
+        ""
+    };
+    Ok(format!(
+        "by\n  intro v_{variable}\n{rewrite_e}  refine HasDerivAt.congr_deriv {proof} ?_\n  ring"
+    ))
+}
+
 pub fn translate(
     o: &ProofObligation,
     recipe: Recipe,
@@ -289,10 +502,73 @@ pub fn translate(
 ) -> Result<Translation, String> {
     let goal = statement(o, refutation)?;
     let mut extra_import = String::new();
+    let ir = serde_json::to_value((&o.goal, &o.context.assumptions)).map_err(|e| e.to_string())?;
+    let scientific = contains_ir_node(&ir, &|key, value| {
+        matches!(
+            key,
+            "Sin" | "Cos" | "Tan" | "Exp" | "Ln" | "Log10" | "RealPower"
+        ) || (key == "Constant" && matches!(value.as_str(), Some("Pi" | "Euler")))
+    });
+    let matrix_literals = contains_ir_node(&ir, &|key, _| {
+        matches!(key, "MatrixLiteral" | "VectorLiteral")
+    });
+    if matrix_literals {
+        extra_import.push_str("public import Mathlib.LinearAlgebra.Matrix.Notation\n");
+    }
+    let finite_sum = contains_ir_node(&ir, &|key, _| key == "FiniteSum");
+    let has_derivative = contains_ir_node(&ir, &|key, _| key == "DerivativeClaim");
+    let has_integral = contains_ir_node(&ir, &|key, _| key == "IntervalIntegral");
+    if has_integral {
+        extra_import.push_str("public import Mathlib.Analysis.SpecialFunctions.Integrals.Basic\n");
+    } else if has_derivative {
+        extra_import
+            .push_str("public import Mathlib.Analysis.SpecialFunctions.Trigonometric.Deriv\n");
+    }
+    if finite_sum {
+        extra_import.push_str("public import Mathlib.Data.Int.Interval\npublic import Mathlib.Tactic.NormNum.BigOperators\n");
+    }
+    if scientific {
+        extra_import.push_str("public import Mathlib.Analysis.SpecialFunctions.Trigonometric.Basic\npublic import Mathlib.Analysis.SpecialFunctions.Log.Base\n");
+    }
+
+    let radicands = if recipe == Recipe::Auto {
+        radical_radicands(&o.goal)?
+    } else {
+        None
+    };
+    let has_radicals = radicands.is_some();
     let knowledge_proof;
+    let radical_proof;
+    let antiderivative;
     let proof=match &recipe {
+        Recipe::Antiderivative => {
+            if refutation {
+                return Err("antiderivative recipe proves the stated equality".into());
+            }
+            extra_import.push_str("public import Mathlib.Analysis.Calculus.Deriv.Pow\npublic import Mathlib.Tactic.Ring\n");
+            antiderivative = antiderivative_proof(o, &ir)?;
+            &antiderivative
+        },
         Recipe::Reflexivity=>"by\n  intros\n  rfl",
-        Recipe::Auto=>"by\n  simp_all",
+        Recipe::Auto => {
+            if matrix_literals {
+                "by\n  norm_num [Complex.ext_iff, Matrix.trace, Matrix.diag_apply, Fin.sum_univ_succ]"
+            } else if has_integral {
+                "by\n  norm_num [integral_sin, integral_cos]"
+            } else if has_derivative {
+                "by\n  first\n  | exact Real.hasDerivAt_sin\n  | exact Real.hasDerivAt_cos\n  | simp_all"
+            } else if finite_sum {
+                "by\n  norm_num [Int.Icc_eq_finset_map, Finset.sum_map, Function.Embedding.trans_apply, addLeftEmbedding]"
+            } else if scientific {
+                "by\n  first\n  | exact Real.log_exp _\n  | exact Real.log_exp\n  | exact Real.sin_sq_add_cos_sq _\n  | exact Real.sin_sq_add_cos_sq\n  | simp_all"
+            } else if let Some(radicands) = radicands {
+                extra_import.push_str("public import Mathlib.Tactic.NormNum.RealSqrt\npublic import Mathlib.Tactic.Ring\n");
+                radical_proof = format!("by\n  intros\n  {}norm_num <;> ring", radical_rewrites(radicands));
+                &radical_proof
+            } else {
+                "by\n  simp_all"
+            }
+        },
         Recipe::UnitaryNorm=>"by\n  exact Foundation.unitary_norm",
         Recipe::ArbitraryNormCounterexample=>"by\n  exact Foundation.arbitrary_norm_false",
         Recipe::Collision=>"by\n  intro v_A v_B v_E v_D v_x v_y hne hc\n  exact Foundation.collision v_E v_D v_x v_y hne hc",
@@ -304,7 +580,7 @@ pub fn translate(
             if refutation {
                 return Err("a Knowledge proof establishes the stated goal; refutation is unsupported".into());
             }
-            extra_import = format!("public import {}\n", k.module);
+            extra_import.push_str(&format!("public import {}\n", k.module));
             knowledge_proof = format!("by\n  exact {}", k.constant);
             knowledge_proof.as_str()
         }
@@ -321,11 +597,35 @@ pub fn translate(
     let independent = contract.map_or(String::new(), |name| {
         format!("example : Independent.{name} := Generated.target\n")
     });
-    let source=format!("module\npublic import Foundation\npublic import Independent\n{extra_import}set_option autoImplicit false\nset_option warningAsError true\nset_option maxRecDepth 1024\nset_option maxHeartbeats 2000000\nnoncomputable section\nopen scoped ComplexOrder\nnamespace Generated\npublic theorem target : {goal} := {proof}\nset_option pp.proofs true in\n#print Generated.target\n#print axioms Generated.target\n{independent}end Generated\n");
+    // Closed automation can stop at the first successful tactic or proof alternative.
+    let tactic_options = if (matrix_literals || has_integral || finite_sum)
+        && recipe == Recipe::Auto
+    {
+        "set_option linter.unusedSimpArgs false in\n"
+    } else if has_radicals || ((scientific || has_derivative) && recipe == Recipe::Auto) {
+        "set_option linter.unusedTactic false in\nset_option linter.unreachableTactic false in\n"
+    } else {
+        ""
+    };
+    let source=format!("module\npublic import Foundation\npublic import Independent\n{extra_import}set_option autoImplicit false\nset_option warningAsError true\nset_option maxRecDepth 1024\nset_option maxHeartbeats 2000000\nnoncomputable section\nopen scoped ComplexOrder\nnamespace Generated\n{tactic_options}public theorem target : {goal} := {proof}\nset_option pp.proofs true in\n#print Generated.target\n#print axioms Generated.target\n{independent}end Generated\n");
     let record = TranslationRecord {
         source_ir_hash: o.source_hash(),
         source_model_revision: o.model_revision,
-        translation_version: TRANSLATION_VERSION.into(),
+        translation_version: if matrix_literals {
+            "mathir-lean/0.7-matrix-literals".into()
+        } else if recipe == Recipe::Antiderivative {
+            "mathir-lean/0.6-antiderivative".into()
+        } else if has_integral || has_derivative {
+            "mathir-lean/0.5-calculus".into()
+        } else if finite_sum {
+            "mathir-lean/0.4-finite-sum".into()
+        } else if scientific {
+            "mathir-lean/0.3-scientific".into()
+        } else if has_radicals {
+            "mathir-lean/0.2-radical".into()
+        } else {
+            TRANSLATION_VERSION.into()
+        },
         lean_module_hash: crate::hash_bytes(source.as_bytes()),
         mathlib_revision: MATHLIB_REVISION.into(),
         assumptions: o.assumptions.clone(),

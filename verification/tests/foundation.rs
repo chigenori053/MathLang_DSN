@@ -47,6 +47,29 @@ fn simple(id: &str, goal: MathExpr, ctx: Context) -> ProofObligation {
     }
 }
 #[test]
+fn sqrt_typechecking_preserves_the_nonnegative_premise() {
+    use MathExpr::*;
+    let mut ctx = context(&[("x", MathType::Real)]);
+    let sqrt_x = Sqrt(bx(var("x")));
+    assert!(ctx.infer(&sqrt_x).unwrap_err().contains("nonnegative"));
+    ctx.assumptions.push(Inequality(
+        bx(Constant(mathlang_verification::ir::Constant::Zero(
+            MathType::Real,
+        ))),
+        bx(var("x")),
+    ));
+    assert_eq!(ctx.infer(&sqrt_x), Ok(MathType::Real));
+    let sqrt_negative = Sqrt(bx(Constant(
+        mathlang_verification::ir::Constant::RealInteger("-1".into()),
+    )));
+    assert!(ctx
+        .infer(&sqrt_negative)
+        .unwrap_err()
+        .contains("nonnegative"));
+    assert!(ctx.infer(&Sqrt(bx(nat(4)))).unwrap_err().contains("real"));
+}
+
+#[test]
 fn ir_01_complex() {
     let c = context(&[("z", MathType::Complex)]);
     assert_eq!(
@@ -697,8 +720,8 @@ fn pl_01_stage1_classifies_dsn_computability() {
     assert!(s.dsn_computable && !s.refutation);
     // Unsupported operator: blocked at IR decoding, no translation.
     let mut bad = serde_json::json!(o);
-    bad["goal"] = serde_json::json!({"Sqrt":{"Variable":"x"}});
-    let s = stage1("sqrt", &bad, &k, 1000);
+    bad["goal"] = serde_json::json!({"Limit":{"Variable":"x"}});
+    let s = stage1("limit", &bad, &k, 1000);
     assert_eq!(s.blocked_at, Some(Step::IrDecode));
     assert!(!s.dsn_computable && s.translation.is_none());
     // Type error: blocked at validation.

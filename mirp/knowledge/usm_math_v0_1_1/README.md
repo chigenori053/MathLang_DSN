@@ -44,3 +44,5 @@ MathLang_DSNの `KnowledgeSpace::register_batch`、`MemorySpace::load`、`gke-in
 GKEの条件付き規則は3件。入力事実と型・解釈が正しいという前提の適用であり、GKEのDERIVEDをLeanのPROVEDと同一視しない。全ての登録命題が汎用GKE規則になっているわけではない。
 
 ステージ別JSONは、その前の段階の依存を含めて登録する。単独で利用する場合は累積版 `all_with_legacy.json` を使う。
+
+科学関数用の追加カタログ `catalogue/scientific_ir_views.json` は、同梱の `HS_LOG_EXP` と `HS_SIN_COS_SQUARE` を参照する2件の型付き検索ビューを収録する。このファイルを `--knowledge` に指定すると検索できる。元の配布パックの集計と証明ソースはそのまま利用できる。
