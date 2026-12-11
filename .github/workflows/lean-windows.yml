@@ -1,0 +1,43 @@
+name: Windows Lean builds
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.project }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - project: verification/lean
+            target: Foundation
+          - project: verification/quantum_real_lean
+            target: QuantumRealification
+          - project: mirp/knowledge/usm_math_v0_1/formal
+            target: USMMathKnowledge
+          - project: mirp/knowledge/usm_math_v0_1_1/formal
+            target: USMMathKnowledge
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: leanprover/lean-action@fe408643ea7367d8c0404a8be3975bb145f5fb64 # v1.7.0
+        with:
+          lake-package-directory: ${{ matrix.project }}
+          auto-config: 'false'
+          build: 'true'
+          build-args: ${{ matrix.target }}
+          use-mathlib-cache: 'true'
+          use-github-cache: 'false'
+        env:
+          MATHLIB_CACHE_GET_URL: ''
