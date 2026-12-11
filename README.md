@@ -50,6 +50,58 @@ git diff --check
 
 The MIRP foundation, ProblemIntent validation, and knowledge-native runtime contracts are documented in [mirp/STATUS.md](mirp/STATUS.md), [mirp/PIF_REPORT.md](mirp/PIF_REPORT.md), and [mirp/KNOWLEDGE_RUNTIME_VALIDATION.md](mirp/KNOWLEDGE_RUNTIME_VALIDATION.md). Their historical validation figures describe the versions tested at the time. The project is licensed under Apache-2.0.
 
+## Lean 4 on Windows
+
+### Set up Lean
+
+1. Install [Git for Windows](https://git-scm.com/download/win) and verify that `git --version` and `curl.exe --version` work in PowerShell.
+2. Install Elan using the [official Windows instructions](https://lean-lang.org/install/manual/). Open a new PowerShell window after installation so it picks up the updated `PATH`.
+3. From the repository root, run the following commands to verify that Elan can load the project's toolchain. Each project's `lean-toolchain` file pins the Lean version. All four currently use Lean 4 v4.35.0.
+
+```powershell
+Push-Location verification/lean
+lean --version
+lake --version
+Pop-Location
+```
+
+### Build all four projects
+
+Run these commands from the repository root in PowerShell. In each project, `lake exe cache get` fetches the pinned dependencies and their prebuilt Mathlib cache. Wait for that command to succeed before running the corresponding build.
+
+```powershell
+Push-Location verification/lean
+lake exe cache get
+lake build Foundation
+Pop-Location
+
+Push-Location verification/quantum_real_lean
+lake exe cache get
+lake build QuantumRealification
+Pop-Location
+
+Push-Location mirp/knowledge/usm_math_v0_1/formal
+lake exe cache get
+lake build USMMathKnowledge
+Pop-Location
+
+Push-Location mirp/knowledge/usm_math_v0_1_1/formal
+lake exe cache get
+lake build USMMathKnowledge
+Pop-Location
+```
+
+`verification/lean` has no default Lake target, so specify `Foundation` to compile it.
+
+### Required pull request checks
+
+To merge into `main`, keep the pull request up to date with `main` and wait for all four checks in the [Windows Lean builds workflow](.github/workflows/lean-windows.yml) to pass.
+
+- `verification/lean`
+- `verification/quantum_real_lean`
+- `mirp/knowledge/usm_math_v0_1/formal`
+- `mirp/knowledge/usm_math_v0_1_1/formal`
+
 ## Quantum mechanics Knowledge
 
 [mirp/knowledge/qm_v0_1](mirp/knowledge/qm_v0_1/README.md) adds 60 quantum-mechanics KnowledgeUnits in the `PHYSICS` category on top of the USM mathematical pack. Concrete matrix and state claims are checked with exact rational arithmetic by `cargo test --manifest-path mirp/Cargo.toml --test quantum_knowledge`; general results are either anchored to kernel-checked USM propositions or recorded as `UNKNOWN`.
