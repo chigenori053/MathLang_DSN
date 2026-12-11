@@ -75,9 +75,9 @@ theorem hermitianPart_expect (A : Matrix n n ℂ) (ψ : n → ℂ) :
     expect (A + Aᴴ) ψ = ((2 * (expect A ψ).re : ℝ) : ℂ) := by
   rw [expect_add, ← star_expect]
   apply Complex.ext
-  · simp [Complex.star_def]
+  · simp
     ring
-  · simp [Complex.star_def]
+  · simp
 
 theorem nrm_eq_expect_one [DecidableEq n] (ψ : n → ℂ) :
     nrm ψ = expect 1 ψ := by

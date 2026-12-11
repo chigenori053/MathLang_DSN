@@ -28,7 +28,7 @@ theorem σx_hermitian : σx.IsHermitian := by
 
 theorem σy_hermitian : σy.IsHermitian := by
   ext i j
-  fin_cases i <;> fin_cases j <;> simp [σy, Matrix.conjTranspose_apply, Complex.star_def]
+  fin_cases i <;> fin_cases j <;> simp [σy, Matrix.conjTranspose_apply]
 
 theorem σz_hermitian : σz.IsHermitian := by
   ext i j
@@ -73,7 +73,7 @@ theorem qubit_purity (ψ : Fin 2 → ℂ) :
     expect σx ψ ^ 2 + expect σy ψ ^ 2 + expect σz ψ ^ 2 = nrm ψ ^ 2 := by
   simp [nrm, expect, σx, σy, σz, Fin.sum_univ_two]
   ring_nf
-  simp only [Complex.I_sq, Complex.I_pow_four]
+  simp only [Complex.I_sq]
   ring
 
 theorem real_of_im_zero {z : ℂ} (h : z.im = 0) : z = (z.re : ℂ) :=
